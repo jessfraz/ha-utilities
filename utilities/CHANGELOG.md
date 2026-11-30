@@ -1,3 +1,9 @@
+# 0.1.18
+
+Reconnect utility accounts from native Home Assistant Repairs when MFA expires.
+Open the existing sign-in, verify recovery, and backfill its account history.
+Report expired authentication correctly and keep empty meter windows as gaps.
+
 # 0.1.15
 
 Finish initialization after a successful manual full-history sync, including

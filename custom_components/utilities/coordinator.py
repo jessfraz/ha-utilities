@@ -5,6 +5,7 @@ import logging
 from datetime import date, timedelta
 from hashlib import sha256
 from urllib.parse import urlencode
+from uuid import UUID
 
 from aiohttp import ClientError
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -24,6 +25,7 @@ from .models import (
     Collection,
     CollectionCoverage,
     Coverage,
+    ProviderId,
     Snapshot,
     StaleAutomaticAccount,
     Summary,
@@ -32,6 +34,7 @@ from .models import (
     text,
     valid_system,
 )
+from .repairs import AUTH_REASONS
 
 _LOGGER = logging.getLogger(__name__)
 REPAIRS = (
@@ -41,6 +44,7 @@ REPAIRS = (
     "stale_data",
     "energy_statistics",
 )
+type RepairIdentities = tuple[dict[str, AccountIdentity], dict[str, str]]
 
 
 class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
@@ -66,6 +70,10 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
         self.version_repairs: VersionRepairs | None = None
         self._automatic_accounts: tuple[StaleAutomaticAccount, ...] = ()
         self._labels_task: asyncio.Task[None] | None = None
+        self._auth_task: asyncio.Task[None] | None = None
+        self._auth_coverage: tuple[Coverage, ...] = ()
+        self._repairable_auth_accounts: set[str] = set()
+        self._identity_task: asyncio.Task[RepairIdentities] | None = None
 
     @callback
     def stop(self) -> None:
@@ -73,9 +81,99 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
         self.active = False
         if self._labels_task is not None:
             self._labels_task.cancel()
+        if self._auth_task is not None:
+            self._auth_task.cancel()
+        if self._identity_task is not None:
+            self._identity_task.cancel()
         for issue in REPAIRS:
             ir.async_delete_issue(self.hass, DOMAIN, f"{self.entry.entry_id}_{issue}")
         self._async_update_automatic_repairs((), {})
+        for (domain, identity), issue in tuple(ir.async_get(self.hass).issues.items()):
+            if (
+                domain == DOMAIN
+                and issue.config_entry_id == self.entry.entry_id
+                and issue.translation_key == "provider_reauthentication"
+            ):
+                ir.async_delete_issue(self.hass, domain, identity)
+
+    @callback
+    def _async_schedule_auth_repairs(self, coverage: tuple[Coverage, ...]) -> None:
+        """Provider ownership lookups cannot block the normal read model."""
+        self._auth_coverage = coverage
+        existing = any(
+            domain == DOMAIN
+            and issue.config_entry_id == self.entry.entry_id
+            and issue.translation_key == "provider_reauthentication"
+            for (domain, _), issue in ir.async_get(self.hass).issues.items()
+        )
+        if not existing and not any(row.reason in AUTH_REASONS for row in coverage):
+            return
+        if self._auth_task is None or self._auth_task.done():
+            self._auth_task = self.entry.async_create_background_task(
+                self.hass,
+                self._async_refresh_auth_repairs(),
+                "Utility sign-in Repairs",
+                eager_start=False,
+            )
+
+    async def _async_refresh_auth_repairs(self) -> None:
+        try:
+            accounts, connections = await self._repair_identities()
+            owned: dict[str, set[str]] = {}
+            for account in accounts.values():
+                if (
+                    account.provider is ProviderId.BAYOU
+                    and account.connection_id is not None
+                ):
+                    identity = str(UUID(account.connection_id))
+                    if identity not in connections:
+                        raise ValueError("Missing provider connection")
+                    owned.setdefault(identity, set()).add(account.id)
+        except (
+            ClientError,
+            TimeoutError,
+            ResponseTooLarge,
+            ValueError,
+            UpdateFailed,
+            ConfigEntryAuthFailed,
+        ):
+            _LOGGER.debug("Cannot refresh utility sign-in Repair ownership")
+            return
+        if not self.active or self.entry.state in {
+            ConfigEntryState.UNLOAD_IN_PROGRESS,
+            ConfigEntryState.NOT_LOADED,
+        }:
+            return
+        coverage = self._auth_coverage
+        auth = {row.account_id for row in coverage if row.reason in AUTH_REASONS}
+        healthy = {
+            row.account_id
+            for row in coverage
+            if row.capability == "services"
+            and row.state == "complete"
+            and -300 <= (dt_util.utcnow() - row.checked_at).total_seconds() < 24 * 3600
+        }
+        self._repairable_auth_accounts = set().union(*owned.values())
+        if auth <= self._repairable_auth_accounts:
+            ir.async_delete_issue(
+                self.hass, DOMAIN, f"{self.entry.entry_id}_provider_auth"
+            )
+        for connection, account_ids in owned.items():
+            issue_id = f"{self.entry.entry_id}_provider_auth_{connection}"
+            if account_ids & auth:
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    issue_id,
+                    config_entry_id=self.entry.entry_id,
+                    is_fixable=True,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key="provider_reauthentication",
+                    translation_placeholders={"utility": connections[connection]},
+                    data={"connection_id": connection},
+                )
+            elif account_ids <= healthy:
+                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     @callback
     def _async_update_automatic_repairs(
@@ -194,28 +292,41 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
         """Company comes from the canonical connection or the closed provider."""
         if not stale:
             return {}
+        accounts, connections = await self._repair_identities()
+        if any(account.account_id not in accounts for account in stale):
+            raise ValueError("Missing automatic account identity")
+        return {
+            account.account_id: accounts[account.account_id].label(connections)
+            for account in stale
+        }
+
+    async def _repair_identities(self) -> RepairIdentities:
+        """Concurrent Repair readers share one bounded identity snapshot."""
+        if self._identity_task is None or self._identity_task.done():
+            self._identity_task = self.entry.async_create_background_task(
+                self.hass,
+                self._read_repair_identities(),
+                "Utilities Repair identities",
+                eager_start=False,
+            )
+        return await asyncio.shield(self._identity_task)
+
+    async def _read_repair_identities(self) -> RepairIdentities:
         accounts: dict[str, AccountIdentity] = {}
         for value in await self.identity_rows("/v1/accounts"):
             account = AccountIdentity.parse(value)
             if account.id in accounts:
                 raise ValueError("Repeated account identity")
             accounts[account.id] = account
-        if any(account.account_id not in accounts for account in stale):
-            raise ValueError("Missing automatic account identity")
         connections: dict[str, str] = {}
-        if any(
-            accounts[account.account_id].connection_id is not None for account in stale
-        ):
+        if any(account.connection_id is not None for account in accounts.values()):
             for value in await self.identity_rows("/v1/connections"):
                 row = record(value)
                 identity = text(row.get("id"))
                 if identity in connections:
                     raise ValueError("Repeated connection identity")
                 connections[identity] = text(row.get("utility_name"), max_length=500)
-        return {
-            account.account_id: accounts[account.account_id].label(connections)
-            for account in stale
-        }
+        return accounts, connections
 
     async def collections(
         self, start: str, end: str
@@ -308,17 +419,12 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
             ConfigEntryState.NOT_LOADED,
         }:
             states = {row.state for row in summary.coverage}
-            reasons = {row.reason for row in summary.coverage}
             issues = {
                 "provider_credentials": "not_configured" in states,
-                "provider_auth": bool(
-                    reasons
-                    & {
-                        "authentication",
-                        "authentication_required",
-                        "provider_reauthentication_required",
-                        "access_denied",
-                    }
+                "provider_auth": any(
+                    row.reason in AUTH_REASONS
+                    and row.account_id not in self._repairable_auth_accounts
+                    for row in summary.coverage
                 ),
                 "coverage_incomplete": bool(states & {"partial", "unavailable"})
                 or not summary.coverage,
@@ -339,4 +445,5 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
                 else:
                     ir.async_delete_issue(self.hass, DOMAIN, issue_id)
             self._async_schedule_automatic_repairs(summary.stale_automatic_accounts)
+            self._async_schedule_auth_repairs(summary.coverage)
         return Snapshot(summary, collections, collection_coverage)

@@ -400,7 +400,17 @@ impl Bayou {
             .append_pair("start", &start.to_rfc3339_opts(SecondsFormat::Secs, true))
             .append_pair("end", &query_end.to_rfc3339_opts(SecondsFormat::Secs, true))
             .append_pair("latest_only", "true");
-        let response: IntervalResponse = self.get(url).await?;
+        // A filtered interval window with no data is also a Bayou 404, even
+        // when this page's customer response verified the exact account and
+        // meter. Retain an explicit gap, never infer zero usage or relax the
+        // identity checks on any rows the provider does return.
+        let Some(response): Option<IntervalResponse> = self.get_optional(url).await? else {
+            return Ok(IntervalPage {
+                observations: Vec::new(),
+                last_end: window.previous_end,
+                incomplete: true,
+            });
+        };
         let mut meters = response.meters();
         if meters.len() > 1 {
             return Err(UtilityError::BindingMismatch);
@@ -560,6 +570,14 @@ impl Utility for Bayou {
             .customer(&request.binding)
             .await
             .inspect_err(|error| report_failure(self.provider(), SyncStage::Customer, error))?;
+        // A valid binding can have no recent intervals while MFA is pending.
+        // Bayou reports that empty window as a meter 404. Preserve the live
+        // authentication verdict instead of misreporting a changed binding.
+        if !customer.is_currently_authenticated
+            || customer.auth_status.as_deref() != Some("authenticated")
+        {
+            return Err(UtilityError::Authentication);
+        }
         self.sync_page(request, customer, cursor, false).await
     }
 
