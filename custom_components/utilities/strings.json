@@ -157,6 +157,7 @@
         "abort": {
           "provider_unavailable": "The existing utility connection could not be verified. The repair remains open; try again when Utilities and its provider are available.",
           "authentication_timeout": "Sign-in has not been verified yet. Reopen this repair to continue.",
+          "provider_preparing": "Sign-in succeeded, but the provider is still preparing usage history. The repair remains open. Reopen it to continue filling the missing history.",
           "sync_failed": "Sign-in or the history sync could not be verified. The repair remains open. Check Utilities and try again."
         }
       }

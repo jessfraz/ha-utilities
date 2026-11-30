@@ -2,14 +2,17 @@
 
 import asyncio
 import json
+from datetime import timedelta
 
 import pytest
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import flush_store
 from pytest_homeassistant.typing import ClientSessionGenerator
 
-from custom_components.utilities import UtilitiesConfigEntry
+from custom_components.utilities import UtilitiesConfigEntry, repairs
 from custom_components.utilities.const import DOMAIN
 
 from .conftest import Backend, coverage, json_response
@@ -17,6 +20,19 @@ from .conftest import Backend, coverage, json_response
 CONNECTION_ID = "10000000-0000-4000-8000-000000000001"
 JOB_ID = "20000000-0000-4000-8000-000000000001"
 SIGN_IN = "https://bayou.energy/companies/12345/onboard/fictional-private-link"
+
+
+def usage(*, days_ago: int = 1, account: str = "example-account") -> dict[str, object]:
+    end = dt_util.utcnow() - timedelta(days=days_ago)
+    return {
+        "id": "example-reading",
+        "account_id": account,
+        "service_id": "example-electric",
+        "start": (end - timedelta(hours=1)).isoformat(),
+        "end": end.isoformat(),
+        "quantity": "100",
+        "unit": "Wh",
+    }
 
 
 async def auth_issue(
@@ -48,6 +64,8 @@ def connection_response(backend: Backend, *, authenticated: bool) -> None:
             "auth_status": "authenticated"
             if authenticated
             else "onboarding_mfa_needed",
+            "bills_ready": True,
+            "intervals_ready": True,
         }
     )
     backend.responses[f"/v1/connections/{CONNECTION_ID}/authorization"] = json_response(
@@ -113,6 +131,7 @@ async def test_native_fix_opens_existing_sign_in_and_backfills_only_after_verifi
         coverage("services"),
         coverage("usage", "partial", "interval_gaps_or_data_not_ready"),
     ]
+    backend.usage = [usage()]
     progress = await (await client.post(route, json={})).json()
     assert progress["type"] == "progress"
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -258,7 +277,11 @@ async def test_auth_repairs_preserve_other_connections_and_unavailable_evidence(
     ]
     assert len(issues) == 2
     (other,) = (issue for issue in issues if issue.issue_id != first)
-    backend.coverage = [coverage("services"), other_auth]
+    backend.coverage = [
+        coverage("services"),
+        coverage("usage", "unsupported"),
+        other_auth,
+    ]
     await entry.runtime_data.async_refresh()
     await hass.async_block_till_done(wait_background_tasks=True)
     assert registry.async_get_issue(DOMAIN, first) is None
@@ -299,3 +322,173 @@ async def test_failed_backfill_keeps_native_auth_repair_open(
     ).json()
     assert result["type"] == "abort" and result["reason"] == "sync_failed"
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+
+
+async def test_native_repair_waits_for_observed_usage_then_retries_full_history(
+    hass: HomeAssistant,
+    entry: UtilitiesConfigEntry,
+    backend: Backend,
+    hass_client: ClientSessionGenerator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    issue_id = await auth_issue(hass, entry, backend)
+    connection_response(backend, authenticated=True)
+    backend.responses["/v1/sync"] = json_response(
+        {"id": JOB_ID, "account_id": "example-account", "state": "partial"}, 202
+    )
+    backend.coverage = [
+        coverage("services"),
+        coverage("usage", "partial", "interval_gaps_or_data_not_ready"),
+    ]
+    backend.usage = [usage(days_ago=20)]
+    # Exercise the real native flow without making the provider retry delay
+    # dominate the test. The backend still serves real HTTP requests.
+    monkeypatch.setattr(repairs, "AUTH_RECOVERY_RETRY", 0.05, raising=False)
+    assert await async_setup_component(hass, "repairs", {})
+    client = await hass_client()
+    backend.requests.clear()
+    entered, release = asyncio.Event(), asyncio.Event()
+    backend.gates["/v1/summary"] = (entered, release)
+    flow = await (
+        await client.post(
+            "/api/repairs/issues/fix", json={"handler": DOMAIN, "issue_id": issue_id}
+        )
+    ).json()
+    route = f"/api/repairs/issues/fix/{flow['flow_id']}"
+    assert flow["type"] == "progress"
+    await asyncio.wait_for(entered.wait(), 5)
+    release.set()
+    await hass.async_block_till_done()
+    waiting = await (await client.post(route, json={})).json()
+    assert waiting["type"] == "progress"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+    backend.usage.append(usage())
+    await hass.async_block_till_done(wait_background_tasks=True)
+    result = await (await client.post(route, json={})).json()
+    assert result["type"] == "create_entry"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+    syncs = [json.loads(row.body) for row in backend.requests if row.path == "/v1/sync"]
+    assert len(syncs) >= 2
+    assert all(sync == {"account": "example-account", "range": "all"} for sync in syncs)
+    assert any(
+        row.path == "/v1/usage"
+        and row.query.get("account") == "example-account"
+        and row.query.get("limit") == "1"
+        for row in backend.requests
+    )
+
+
+@pytest.mark.parametrize("outcome", ["timeout", "cancel"])
+async def test_preparing_provider_preserves_repair_when_recovery_ends(
+    hass: HomeAssistant,
+    entry: UtilitiesConfigEntry,
+    backend: Backend,
+    hass_client: ClientSessionGenerator,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    issue_id = await auth_issue(hass, entry, backend)
+    connection_response(backend, authenticated=True)
+    backend.responses["/v1/sync"] = json_response(
+        {"id": JOB_ID, "account_id": "example-account", "state": "partial"}, 202
+    )
+    backend.coverage = [coverage("services"), coverage("usage", "partial")]
+    backend.usage = [usage(days_ago=20)]
+    monkeypatch.setattr(repairs, "AUTH_RECOVERY_TIMEOUT", 0.15, raising=False)
+    monkeypatch.setattr(repairs, "AUTH_RECOVERY_RETRY", 0.01, raising=False)
+    assert await async_setup_component(hass, "repairs", {})
+    client = await hass_client()
+    flow = await (
+        await client.post(
+            "/api/repairs/issues/fix", json={"handler": DOMAIN, "issue_id": issue_id}
+        )
+    ).json()
+    route = f"/api/repairs/issues/fix/{flow['flow_id']}"
+    assert flow["type"] == "progress"
+    if outcome == "cancel":
+        assert (await client.delete(route)).status == 200
+    await hass.async_block_till_done(wait_background_tasks=True)
+    if outcome == "timeout":
+        result = await (await client.post(route, json={})).json()
+        assert result["type"] == "abort" and result["reason"] == "provider_preparing"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+    backend.requests.clear()
+    await asyncio.sleep(0.03)
+    assert not backend.requests
+
+
+@pytest.mark.parametrize(
+    "reading", ["old", "foreign", "future", "recent", "unsupported"]
+)
+async def test_polling_only_clears_auth_repair_after_owned_usage_recovers(
+    hass: HomeAssistant,
+    entry: UtilitiesConfigEntry,
+    backend: Backend,
+    reading: str,
+) -> None:
+    issue_id = await auth_issue(hass, entry, backend)
+    backend.coverage = [coverage("services"), coverage("usage", "partial")]
+    backend.usage = [usage(days_ago=20)]
+    if reading == "foreign":
+        backend.responses["/v1/usage"] = json_response(
+            backend.page([usage(account="another-account")])
+        )
+    elif reading == "future":
+        backend.usage = [usage(days_ago=-1)]
+    elif reading == "recent":
+        backend.usage = [usage()]
+    elif reading == "unsupported":
+        backend.coverage[1] = coverage("usage", "unsupported")
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    assert (issue is None) == (reading in {"recent", "unsupported"})
+
+
+async def test_pending_recovery_survives_registry_restart_and_resumes_native_fix(
+    hass: HomeAssistant,
+    entry: UtilitiesConfigEntry,
+    backend: Backend,
+    hass_client: ClientSessionGenerator,
+    hass_storage: dict[str, object],
+) -> None:
+    # Replace the test fixture's read-only startup registry with HA's actual
+    # registry and Store serializer, backed by the standard storage fixture.
+    registry = ir.async_get(hass)
+    registry._store = ir.IssueRegistry(hass)._store
+    issue_id = await auth_issue(hass, entry, backend)
+    connection_response(backend, authenticated=True)
+    backend.coverage = [coverage("services"), coverage("usage", "partial")]
+    backend.usage = [usage(days_ago=20)]
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert registry.async_get_issue(DOMAIN, issue_id) is not None
+    await flush_store(registry._store)
+    registry._store = ir.IssueRegistry(hass)._store
+    await registry.async_load()
+    issue = registry.async_get_issue(DOMAIN, issue_id)
+    assert issue is not None and issue.active and issue.is_fixable
+    assert issue.translation_key == "provider_reauthentication"
+    assert issue.data == {"connection_id": CONNECTION_ID}
+    assert SIGN_IN not in json.dumps(issue.to_json())
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert registry.async_get_issue(DOMAIN, issue_id) is not None
+    backend.responses["/v1/sync"] = json_response(
+        {"id": JOB_ID, "account_id": "example-account", "state": "partial"}, 202
+    )
+    backend.usage.append(usage())
+    assert await async_setup_component(hass, "repairs", {})
+    client = await hass_client()
+    flow = await (
+        await client.post(
+            "/api/repairs/issues/fix", json={"handler": DOMAIN, "issue_id": issue_id}
+        )
+    ).json()
+    assert flow["type"] == "progress"
+    await hass.async_block_till_done(wait_background_tasks=True)
+    result = await (
+        await client.post(f"/api/repairs/issues/fix/{flow['flow_id']}", json={})
+    ).json()
+    assert result["type"] == "create_entry"
+    assert registry.async_get_issue(DOMAIN, issue_id) is None

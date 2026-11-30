@@ -29,6 +29,7 @@ from .models import (
     Snapshot,
     StaleAutomaticAccount,
     Summary,
+    Usage,
     page,
     record,
     text,
@@ -146,13 +147,6 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
             return
         coverage = self._auth_coverage
         auth = {row.account_id for row in coverage if row.reason in AUTH_REASONS}
-        healthy = {
-            row.account_id
-            for row in coverage
-            if row.capability == "services"
-            and row.state == "complete"
-            and -300 <= (dt_util.utcnow() - row.checked_at).total_seconds() < 24 * 3600
-        }
         self._repairable_auth_accounts = set().union(*owned.values())
         if auth <= self._repairable_auth_accounts:
             ir.async_delete_issue(
@@ -167,13 +161,83 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
                     issue_id,
                     config_entry_id=self.entry.entry_id,
                     is_fixable=True,
+                    is_persistent=True,
                     severity=ir.IssueSeverity.WARNING,
                     translation_key="provider_reauthentication",
                     translation_placeholders={"utility": connections[connection]},
                     data={"connection_id": connection},
                 )
-            elif account_ids <= healthy:
-                ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            else:
+                try:
+                    recovered = await self.async_auth_recovery_complete(
+                        account_ids, coverage
+                    )
+                except (
+                    ClientError,
+                    TimeoutError,
+                    ResponseTooLarge,
+                    ValueError,
+                    UpdateFailed,
+                    ConfigEntryAuthFailed,
+                ):
+                    _LOGGER.debug("Cannot verify utility history after sign-in")
+                    continue
+                if recovered and self.active:
+                    ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+
+    async def async_auth_recovery_complete(
+        self, account_ids: set[str], coverage: tuple[Coverage, ...]
+    ) -> bool:
+        """Sign-in is repaired once actual usage overlaps the next daily sync.
+
+        Coverage bounds describe requested days, including partial empty days.
+        A real reading within six days leaves a day's overlap with the normal
+        seven-day lookback; historical gaps do not require complete coverage.
+        """
+        now = dt_util.utcnow()
+        cutoff = (now - timedelta(days=6)).date()
+        for account in account_ids:
+            owned = [row for row in coverage if row.account_id == account]
+            if any(row.reason in AUTH_REASONS for row in owned) or not any(
+                row.capability == "services"
+                and row.state == "complete"
+                and -300 <= (now - row.checked_at).total_seconds() < 24 * 3600
+                for row in owned
+            ):
+                return False
+            usage = [row for row in owned if row.capability == "usage"]
+            if len(usage) != 1 or not (
+                -300 <= (now - usage[0].checked_at).total_seconds() < 24 * 3600
+            ):
+                return False
+            if usage[0].state == "unsupported":
+                continue
+            if usage[0].state not in {"complete", "partial"}:
+                return False
+            query = {
+                "account": account,
+                "from": cutoff.isoformat(),
+                "to": now.date().isoformat(),
+                "limit": "1",
+            }
+            items, _, current = page(
+                await self.read("/v1/usage?" + urlencode(query)), maximum=1
+            )
+            if not self.active or any(
+                row.account_id == account and row.reason in AUTH_REASONS
+                for row in current
+            ):
+                return False
+            if not items:
+                return False
+            reading = Usage.parse(items[0])
+            if reading.account_id != account:
+                raise ValueError("Usage account ownership changed")
+            if reading.start.date() < cutoff or reading.end > now + timedelta(
+                minutes=5
+            ):
+                return False
+        return True
 
     @callback
     def _async_update_automatic_repairs(
