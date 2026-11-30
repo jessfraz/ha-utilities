@@ -35,6 +35,8 @@ AUTH_REASONS = {
     "provider_reauthentication_required",
     "access_denied",
 }
+AUTH_RECOVERY_TIMEOUT = 660
+AUTH_RECOVERY_RETRY = 30
 
 
 async def _async_probe(hass: HomeAssistant, entry: ConfigEntry) -> ReleaseVersion:
@@ -245,38 +247,49 @@ class ProviderAuthenticationRepair(RepairsFlow):
         return self.async_external_step(step_id="authenticate", url=self._url)
 
     async def _backfill(self) -> bool:
+        preparing = False
         try:
-            async with asyncio.timeout(660):
-                for account in self._accounts:
-                    job = await self._request(
-                        "POST", "/v1/sync", {"account": account, "range": "all"}
+            async with asyncio.timeout(AUTH_RECOVERY_TIMEOUT):
+                while True:
+                    for account in self._accounts:
+                        job = await self._request(
+                            "POST", "/v1/sync", {"account": account, "range": "all"}
+                        )
+                        identity = str(UUID(text(job.get("id"))))
+                        if job.get("account_id") != account:
+                            raise ValueError("Sync account changed")
+                        while job.get("state") == "running":
+                            await asyncio.sleep(2)
+                            job = await self._request("GET", f"/v1/sync/{identity}")
+                            if (
+                                job.get("id") != identity
+                                or job.get("account_id") != account
+                            ):
+                                raise ValueError("Sync ownership changed")
+                        if job.get("state") not in {"complete", "partial"}:
+                            raise ValueError("Backfill failed")
+                    if not await self._refresh():
+                        raise ValueError("Provider sign-in expired")
+                    await self.coordinator.async_request_refresh()
+                    self._assert_owner()
+                    if any(
+                        row.account_id in self._accounts and row.reason in AUTH_REASONS
+                        for row in self.coordinator.data.summary.coverage
+                    ):
+                        raise ValueError("Provider authentication is still incomplete")
+                    recovered = await self.coordinator.async_auth_recovery_complete(
+                        set(self._accounts), self.coordinator.data.summary.coverage
                     )
-                    identity = str(UUID(text(job.get("id"))))
-                    if job.get("account_id") != account:
-                        raise ValueError("Sync account changed")
-                    while job.get("state") == "running":
-                        await asyncio.sleep(2)
-                        job = await self._request("GET", f"/v1/sync/{identity}")
-                        if (
-                            job.get("id") != identity
-                            or job.get("account_id") != account
-                        ):
-                            raise ValueError("Sync ownership changed")
-                    if job.get("state") not in {"complete", "partial"}:
-                        raise ValueError("Backfill failed")
-                if not await self._refresh():
-                    raise ValueError("Provider sign-in expired")
-                await self.coordinator.async_request_refresh()
-                self._assert_owner()
-                if any(
-                    row.account_id in self._accounts and row.reason in AUTH_REASONS
-                    for row in self.coordinator.data.summary.coverage
-                ):
-                    raise ValueError("Provider authentication is still incomplete")
-                return True
+                    self._assert_owner()
+                    if recovered:
+                        return True
+                    preparing = True
+                    await asyncio.sleep(AUTH_RECOVERY_RETRY)
+        except TimeoutError:
+            self._error = "provider_preparing" if preparing else "sync_failed"
+            return False
         except (
             ClientError,
-            TimeoutError,
             ResponseTooLarge,
             ValueError,
             HomeAssistantError,

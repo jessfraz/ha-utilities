@@ -175,6 +175,8 @@ class Backend:
                     for row in self.usage
                     if request.query.get("service", row["service_id"])
                     == row["service_id"]
+                    and request.query.get("account", row["account_id"])
+                    == row["account_id"]
                     and str(row["start"])[:10] >= request.query.get("from", "")
                     and str(row["start"])[:10] <= request.query.get("to", "9999-12-31")
                 ]
