@@ -3,6 +3,13 @@ yanked = "deny"
 # Upstream libraries choose their transitive dependencies. Maintenance failures
 # still block direct dependencies; vulnerabilities are checked throughout.
 unmaintained = "workspace"
+# RUSTSEC-2026-0543 is a maintenance notice with no patched Chrono release.
+# Dropshot/Schemars still expose Chrono dates and slog-term uses it for logging;
+# replacing ledger date types alone would leave those transitive dependencies.
+# Ignore only this maintenance notice; security advisories remain blocking.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "Unmaintained-only, no patched release; still required by ledger dates, Dropshot, Schemars, and slog-term." },
+]
 
 [licenses]
 allow = [

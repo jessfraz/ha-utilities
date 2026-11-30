@@ -3,6 +3,7 @@
 Reconnect utility accounts from native Home Assistant Repairs when MFA expires.
 Open the existing sign-in, verify recovery, and backfill its account history.
 Report expired authentication correctly and keep empty meter windows as gaps.
+Use the patched URL parser for RUSTSEC-2026-0592.
 
 # 0.1.15
 
