@@ -1094,7 +1094,61 @@ async fn auth_rate_limit_malformed_and_redirect_failures_are_typed_and_redacted(
 }
 
 #[tokio::test]
-async fn locked_unparsed_stale_and_unavailable_data_are_not_complete() {
+async fn mfa_required_is_reported_before_an_empty_interval_window_can_mask_it() {
+    let fixture = Fixture::new(|request| {
+        if request.url.path().ends_with("/bills") {
+            return Reply::ok("[]");
+        }
+        if request.url.path().ends_with("/intervals") {
+            return Reply::status(404);
+        }
+        let mut data = customer();
+        data.is_currently_authenticated = false;
+        data.auth_status = "onboarding_mfa_needed";
+        Reply::ok(serde_json::to_string(&data).unwrap())
+    })
+    .await;
+    let result = fixture
+        .adapter()
+        .sync(request("2026-10-01", "2026-10-01"))
+        .await;
+    assert!(matches!(result, Err(UtilityError::Authentication)));
+    assert_eq!(fixture.requests.lock().unwrap().len(), 1);
+    fixture.assert_read_only_auth();
+}
+
+#[tokio::test]
+async fn a_valid_bound_meter_with_no_intervals_in_the_window_remains_an_explicit_gap() {
+    let fixture = Fixture::new(|request| {
+        if request.url.path().ends_with("/bills") {
+            Reply::ok("[]")
+        } else if request.url.path().ends_with("/intervals") {
+            Reply::status(404)
+        } else {
+            Reply::ok(serde_json::to_string(&customer()).unwrap())
+        }
+    })
+    .await;
+    let pages = sync_all(&fixture.adapter(), request("2026-10-01", "2026-10-01")).await;
+    let last = pages.last().unwrap();
+    assert!(
+        last.coverage
+            .iter()
+            .any(|row| row.capability == Capability::Usage
+                && row.state == CoverageState::Partial
+                && row.reason.as_deref() == Some("interval_gaps_or_data_not_ready"))
+    );
+    assert!(
+        !pages
+            .iter()
+            .flat_map(|page| &page.observations)
+            .any(|row| matches!(row, Observation::Usage(_)))
+    );
+    fixture.assert_read_only_auth();
+}
+
+#[tokio::test]
+async fn locked_and_unavailable_data_are_not_complete() {
     let fixture = Fixture::new(|request| {
         if request.url.path().ends_with("/bills") {
             let mut locked = bill();
@@ -1105,9 +1159,7 @@ async fn locked_unparsed_stale_and_unavailable_data_are_not_complete() {
         if request.url.path().ends_with("/intervals") {
             return Reply::ok(interval_body(Vec::new()));
         }
-        let mut data = customer();
-        data.is_currently_authenticated = false;
-        data.auth_status = "refresh_mfa_needed";
+        let data = customer();
         Reply::ok(serde_json::to_string(&data).unwrap())
     })
     .await;
@@ -1127,7 +1179,10 @@ async fn locked_unparsed_stale_and_unavailable_data_are_not_complete() {
                 .iter()
                 .any(|c| c.capability == capability
                     && c.state == CoverageState::Partial
-                    && c.reason.as_deref() == Some("provider_reauthentication_required"))
+                    && matches!(
+                        c.reason.as_deref(),
+                        Some("bills_not_ready_or_locked" | "interval_gaps_or_data_not_ready")
+                    ))
         );
     }
     fixture.assert_read_only_auth();

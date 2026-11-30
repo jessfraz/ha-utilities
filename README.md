@@ -88,6 +88,15 @@ Repeated reads update matching bills and meter intervals in place. A Home
 Assistant Repair appears after 40 days without new provider records, even if
 the sync itself has been running. New data clears the Repair.
 
+When a connected Bayou utility needs sign-in or multi-factor verification,
+Home Assistant shows **Reconnect [utility]** in Settings → System → Repairs.
+Select **Fix** to open that existing connection's secure hosted sign-in page.
+Keep the repair open while completing verification. It verifies the provider
+status, then reads all available history for that connection's bound accounts
+to catch up beyond the normal seven-day sync window. Closing the dialog leaves
+the repair available; accepted history jobs continue in the app. Credentials
+and temporary sign-in links are never saved in the repair.
+
 ```sh
 ha-utilities sync list
 ha-utilities sync request --account ACCOUNT_ID --from 2026-08-01 --to 2026-11-01
