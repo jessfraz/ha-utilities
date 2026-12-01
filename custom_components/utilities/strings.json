@@ -73,6 +73,7 @@
       "fix_flow": {
         "abort": {
           "app_update_unavailable": "Update the app through Supervisor when a matching release becomes available.",
+          "external_app_update_required": "This app is managed outside Home Assistant. Update it in its deployment system to match the integration, then retry.",
           "matching_release_unavailable": "The Marketplace does not offer a matching integration release yet.",
           "entry_unavailable": "The integration entry has changed or is unavailable. Reopen the repair after it loads.",
           "managed_update_unavailable": "Home Assistant could not find the matching managed update entities. Check the app and Marketplace installations.",
@@ -106,6 +107,7 @@
         },
         "error": {
           "app_update_unavailable": "Update the app through Supervisor when a matching release becomes available.",
+          "external_app_update_required": "This app is managed outside Home Assistant. Update it in its deployment system to match the integration, then retry.",
           "matching_release_unavailable": "The Marketplace does not offer a matching integration release yet.",
           "managed_update_unavailable": "Home Assistant could not find the matching managed update entities. Check the app and Marketplace installations.",
           "update_in_progress": "An update or another version repair is already running. Try again when it finishes.",
