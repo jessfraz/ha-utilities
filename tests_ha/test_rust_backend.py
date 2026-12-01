@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from datetime import datetime, time, timedelta
 from hashlib import sha256
 from pathlib import Path
 
@@ -13,12 +14,19 @@ from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import llm
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockUser
-from pytest_homeassistant.typing import ClientSessionGenerator
+from pytest_homeassistant.typing import ClientSessionGenerator, WebSocketGenerator
 
 from custom_components.utilities import UtilitiesConfigEntry
 from custom_components.utilities.const import CONF_BACKEND_URL, CONF_TOKEN, DOMAIN
 from custom_components.utilities.models import page, record, text
+from custom_components.utilities.usage_spike import (
+    CONF_WATER_ALERT_GALLONS,
+    CONF_WATER_ALERT_METER,
+    CONF_WATER_ALERT_RATIO,
+)
 from tests_web.conftest import WebBackend
 from tests_web.conftest import web_backend as web_backend
 
@@ -117,6 +125,117 @@ async def test_native_store_read_model_is_shared_by_ha_and_assist(
         json={"account": "demo-wm", "from": "2026-01-01", "to": "2026-01-02"},
     )
     assert accepted.status == 202
+
+
+async def test_measured_water_alert_from_import_through_home_assistant(
+    hass: HomeAssistant,
+    web_backend: WebBackend,
+    hass_client: ClientSessionGenerator,
+    hass_ws_client: WebSocketGenerator,
+    hass_access_token: str,
+) -> None:
+    assert await async_setup_component(hass, "persistent_notification", {})
+    entry = await connect_backend(hass, web_backend)
+    client = await hass_client(hass_access_token)
+    socket = await hass_ws_client(hass)
+    prefix = "/api/utilities/v1"
+    source = b"Fictional measured and unqualified water meter days"
+    digest = sha256(source).hexdigest()
+    assert (
+        await client.put(
+            f"{prefix}/documents/{digest}",
+            data=source,
+            headers={"Content-Type": "application/octet-stream"},
+        )
+    ).status == 204
+    now = dt_util.now()
+    midnight = datetime.combine(
+        now.date() - timedelta(days=1), time.min, dt_util.DEFAULT_TIME_ZONE
+    )
+    meter = "example-water"
+    account = "example-water-account"
+
+    def interval(start: datetime, hours: int, gallons: int, quality: str) -> dict:
+        return {
+            "kind": "meter_interval",
+            "service_id": meter,
+            "start": start.isoformat(),
+            "end": (start + timedelta(hours=hours)).isoformat(),
+            "quantity": {"value": str(gallons), "unit": "us_gallon"},
+            "quality": quality,
+            "sources": [{"sha256": digest, "role": "usage_export"}],
+        }
+
+    async def ingest(intervals: list[dict]) -> None:
+        response = await client.post(
+            f"{prefix}/imports",
+            json={
+                "account": {
+                    "id": account,
+                    "provider": "lvmwd",
+                    "start_on": (now.date() - timedelta(days=40)).isoformat(),
+                    "provider_account_sha256": sha256(account.encode()).hexdigest(),
+                    "services": [{"id": meter, "kind": "water"}],
+                },
+                "currency": "USD",
+                "records": intervals,
+            },
+        )
+        assert response.status == 200, await response.text()
+
+    async def notifications(request_id: int) -> list[dict]:
+        await socket.send_json(
+            {"id": request_id, "type": "persistent_notification/get"}
+        )
+        result = await socket.receive_json()
+        assert result["success"]
+        return result["result"]
+
+    await ingest(
+        [
+            interval(
+                midnight - timedelta(weeks=week), 24, 0 if week == 1 else 100, "actual"
+            )
+            for week in range(1, 5)
+        ]
+        + [
+            interval(midnight - timedelta(days=1), 24, 2000, "unknown"),
+            interval(midnight, 12, 300, "actual"),
+        ]
+    )
+    step = await hass.config_entries.options.async_init(entry.entry_id)
+    assert step["type"] is FlowResultType.FORM
+    options = await hass.config_entries.options.async_configure(
+        step["flow_id"],
+        {
+            CONF_WATER_ALERT_METER: f"{account}/{meter}",
+            CONF_WATER_ALERT_RATIO: 2,
+            CONF_WATER_ALERT_GALLONS: 150,
+        },
+    )
+    assert options["type"] is FlowResultType.CREATE_ENTRY
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert await notifications(1) == []
+
+    await ingest([interval(midnight + timedelta(hours=12), 12, 100, "actual")])
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    visible = await notifications(2)
+    assert len(visible) == 1
+    assert visible[0]["title"] == "Unusually high water use"
+    assert "400 gallons" in visible[0]["message"]
+    assert "100 gallons" in visible[0]["message"]
+    await hass.services.async_call(
+        "persistent_notification",
+        "dismiss",
+        {"notification_id": visible[0]["notification_id"]},
+        blocking=True,
+    )
+    await hass.config_entries.async_reload(entry.entry_id)
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert await notifications(3) == []
 
 
 async def test_actual_cli_ha_consolidation_replays_without_recreating_accounts(

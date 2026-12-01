@@ -222,6 +222,7 @@ class Summary:
     usage_intervals: int
     coverage: tuple[Coverage, ...]
     last_synced_at: datetime | None
+    last_imported_at: datetime | None
     stale: bool
     manual_accounts_stale: bool
     stale_automatic_accounts: tuple[StaleAutomaticAccount, ...]
@@ -246,6 +247,7 @@ class Summary:
             count(row.get("usage_intervals")),
             coverage(row.get("coverage")),
             optional_timestamp(row.get("last_synced_at")),
+            optional_timestamp(row.get("last_imported_at")),
             stale,
             manual_stale,
             automatic,

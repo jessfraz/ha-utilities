@@ -2335,7 +2335,7 @@
   "info": {
     "description": "Local utility observations and explicit coverage. Bearer owner credential or authenticated HA bridge. Sync reads providers only; no payments or service changes.",
     "title": "Utilities API",
-    "version": "0.1.17"
+    "version": "0.1.21"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -2548,6 +2548,15 @@
             }
           },
           {
+            "description": "Only intervals whose source explicitly records measured usage.",
+            "in": "query",
+            "name": "actual_only",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          },
+          {
             "in": "query",
             "name": "from",
             "schema": {
@@ -2641,6 +2650,15 @@
             "schema": {
               "nullable": true,
               "type": "string"
+            }
+          },
+          {
+            "description": "Only intervals whose source explicitly records measured usage.",
+            "in": "query",
+            "name": "actual_only",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
             }
           },
           {
@@ -2827,6 +2845,15 @@
             "schema": {
               "nullable": true,
               "type": "string"
+            }
+          },
+          {
+            "description": "Only intervals whose source explicitly records measured usage.",
+            "in": "query",
+            "name": "actual_only",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
             }
           },
           {
@@ -3792,6 +3819,15 @@
             "schema": {
               "nullable": true,
               "type": "string"
+            }
+          },
+          {
+            "description": "Only intervals whose source explicitly records measured usage.",
+            "in": "query",
+            "name": "actual_only",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
             }
           },
           {

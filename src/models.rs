@@ -420,6 +420,9 @@ pub struct ListQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub import_provider: Option<ProviderId>,
     pub service: Option<String>,
+    /// Only intervals whose source explicitly records measured usage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual_only: Option<bool>,
     pub from: Option<NaiveDate>,
     pub to: Option<NaiveDate>,
     pub limit: Option<u32>,

@@ -707,10 +707,11 @@ mod tests {
             ExactDecimal, ImportAccount, ImportProvider, ImportRecord, ImportRequest,
             MeterIntervalInput, Quality, Quantity, QuantityUnit, SourceRef, SourceRole, digest,
         },
-        models::{Observation, Service, ServiceKind, Usage, UsageUnit},
+        models::{ListQuery, Observation, Service, ServiceKind, Usage, UsageUnit},
         store::{
             Store,
             imports::{import_states_sql, nonoverlapping_usage_sql, unknown_usage_records_sql},
+            list_sql,
         },
         utility::SyncPage,
     };
@@ -797,7 +798,11 @@ mod tests {
                         service_id: "plan-meter".to_owned(),
                         start: start + Duration::hours(index),
                         end: start + Duration::hours(index + 1),
-                        quality: Quality::Unknown,
+                        quality: if index % 2 == 0 {
+                            Quality::Actual
+                        } else {
+                            Quality::Unknown
+                        },
                         quantity: Quantity {
                             value: ExactDecimal(Decimal::ONE),
                             unit: QuantityUnit::UsGallon,
@@ -837,6 +842,41 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let account_ids = vec![binding.id.clone()];
+        let mut selection = ListQuery {
+            account: Some(binding.id.clone()),
+            service: Some("plan-meter".to_owned()),
+            from: Some(start.date_naive()),
+            to: Some(start.date_naive() + Duration::days(29)),
+            limit: Some(200),
+            ..Default::default()
+        };
+        let (mut base, _) = list_sql("usage", &selection, &account_ids).unwrap();
+        base.push(" LIMIT ").push_bind(201_i64);
+        let baseline = explain("usage_without_quality_filter", &store, base.build()).await;
+        let page = store
+            .list::<Usage>("usage", &selection, &account_ids)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 200);
+        selection.actual_only = Some(true);
+        let (mut measured, _) = list_sql("usage", &selection, &account_ids).unwrap();
+        measured.push(" LIMIT ").push_bind(201_i64);
+        let plans = explain("usage_with_quality_filter", &store, measured.build()).await;
+        assert!(plans.contains(&baseline[0]));
+        assert!(
+            plans
+                .iter()
+                .any(|plan| plan.starts_with("SEARCH raw ") && plan.contains("PRIMARY KEY"))
+        );
+        let page = store
+            .list::<Usage>("usage", &selection, &account_ids)
+            .await
+            .unwrap();
+        assert_eq!(page.items.len(), 100);
+        assert_eq!(
+            page.items[1].start - page.items[0].start,
+            Duration::hours(2)
+        );
         let mut identity_query = import_states_sql(&account_ids);
         let plans = explain("account_identity_metadata", &store, identity_query.build()).await;
         assert!(plans.iter().any(|plan| {
