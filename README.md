@@ -106,6 +106,20 @@ ha-utilities sync all --account ACCOUNT_ID
 `POST /v1/sync` accepts either `account`, `from`, and `to`, or `account` and
 `"range": "all"`. `GET /v1/sync` returns the latest job for each bound account.
 
+## Water usage alert
+
+In **Devices & services → Utilities → Configure**, select a water meter and
+enter both thresholds using its measured history. Utilities compares the
+newest complete local day with the median of the previous four matching
+weekdays. It shows one Home Assistant notification when usage is above the
+selected multiple and the increase meets the minimum gallons.
+
+All five days need contiguous gallon readings explicitly marked actual by
+the source. Estimated or unclassified intervals can’t establish the alert
+baseline. An actual zero is valid, a missing interval is not. The latest
+day must be within seven days. Portal imports can arrive days after usage.
+The alert is off until configured.
+
 ## Import billing records
 
 Extract bill details, charge lines, payments, and measurements into a typed

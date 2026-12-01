@@ -619,6 +619,14 @@ pub fn list_sql<'a>(
         || !(1..=200).contains(&query.limit.unwrap_or(50))
         || query.from.zip(query.to).is_some_and(|(from, to)| from > to)
         || (query.account.is_some() && query.import_provider.is_some())
+        || (query.actual_only == Some(true)
+            && (kind != "usage"
+                || query.account.is_none()
+                || query.service.is_none()
+                || query
+                    .from
+                    .zip(query.to)
+                    .is_none_or(|(from, to)| (to - from).num_days() >= 36)))
         || query
             .account
             .as_ref()
@@ -652,6 +660,14 @@ pub fn list_sql<'a>(
     if let Some(to) = query.to {
         let end = to.succ_opt().ok_or(StoreError::InvalidQuery)?;
         sql.push(" AND sort_key<").push_bind(end.to_string());
+    }
+    if query.actual_only == Some(true) {
+        // The import record owns quality, including for legacy observations.
+        sql.push(
+            " AND EXISTS (SELECT 1 FROM imported_records AS raw \
+             WHERE raw.account_id=observations.account_id AND raw.kind='meter_interval' \
+             AND raw.id=observations.id AND json_extract(raw.payload, '$.quality')='actual')",
+        );
     }
     if let Some(token) = &query.page {
         if token.len() > 2048 {

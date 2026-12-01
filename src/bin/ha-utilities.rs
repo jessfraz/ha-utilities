@@ -215,6 +215,7 @@ impl From<Filters> for ListQuery {
             account: v.account,
             import_provider: None,
             service: v.service,
+            actual_only: None,
             from: v.from,
             to: v.to,
             limit: Some(v.limit),

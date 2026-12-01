@@ -5,14 +5,30 @@ from uuid import UUID
 
 import probatio as vol
 from aiohttp import ClientError
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    ConfigEntry,
+    ConfigEntryState,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
+from homeassistant.core import callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
 )
 from homeassistant.helpers.service_info.hassio import HassioServiceInfo
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from .client import (
     InvalidBackendURL,
@@ -21,11 +37,23 @@ from .client import (
     normalize_backend_url,
 )
 from .const import CONF_ADDON_SLUG, CONF_BACKEND_URL, CONF_TOKEN, DOMAIN
-from .models import record, valid_system
+from .models import AccountIdentity, record, text, valid_system
+from .usage_spike import (
+    CONF_WATER_ALERT_GALLONS,
+    CONF_WATER_ALERT_METER,
+    CONF_WATER_ALERT_RATIO,
+    OFF,
+    WaterAlertOptions,
+)
 
 
 class UtilitiesConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> WaterAlertOptionsFlow:
+        return WaterAlertOptionsFlow()
 
     def __init__(self) -> None:
         self._discovered: dict[str, str] | None = None
@@ -146,6 +174,91 @@ class UtilitiesConfigFlow(ConfigFlow, domain=DOMAIN):
                         TextSelectorConfig(type=TextSelectorType.PASSWORD)
                     ),
                 }
+            ),
+            errors=errors,
+        )
+
+
+class WaterAlertOptionsFlow(OptionsFlow):
+    """Choose one existing water meter without changing its provider or history."""
+
+    async def async_step_init(
+        self, user_input: dict[str, object] | None = None
+    ) -> ConfigFlowResult:
+        if user_input is not None and user_input.get(CONF_WATER_ALERT_METER) == OFF:
+            return self.async_create_entry(data={})
+        meters: list[SelectOptionDict] = [SelectOptionDict(value=OFF, label="Off")]
+        errors: dict[str, str] = {}
+        try:
+            if self.config_entry.state is not ConfigEntryState.LOADED:
+                raise ValueError("Utilities is unavailable")
+            for item in await self.config_entry.runtime_data.identity_rows(
+                "/v1/accounts"
+            ):
+                account = AccountIdentity.parse(item)
+                services = record(item).get("services")
+                if not isinstance(services, list):
+                    raise ValueError("Expected services")
+                for raw in services:
+                    service = record(raw)
+                    if service.get("kind") == "water":
+                        ident = text(service.get("id"))
+                        meters.append(
+                            SelectOptionDict(
+                                value=f"{account.id}/{ident}",
+                                label=f"{account.provider.label} · {ident}",
+                            )
+                        )
+        except (
+            ClientError,
+            ConfigEntryAuthFailed,
+            ResponseTooLarge,
+            TimeoutError,
+            UpdateFailed,
+            ValueError,
+        ):
+            errors["base"] = "water_meters_unavailable"
+        selected = {meter["value"] for meter in meters}
+        if user_input is not None and not errors:
+            meter = user_input.get(CONF_WATER_ALERT_METER)
+            try:
+                option = WaterAlertOptions.parse(
+                    meter,
+                    user_input.get(CONF_WATER_ALERT_RATIO),
+                    user_input.get(CONF_WATER_ALERT_GALLONS),
+                )
+                if f"{option.account}/{option.service}" not in selected:
+                    raise ValueError("Invalid meter")
+            except ValueError:
+                errors["base"] = "invalid_water_alert"
+            else:
+                return self.async_create_entry(data=user_input)
+
+        configured = self.config_entry.options.get(CONF_WATER_ALERT_METER, OFF)
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_WATER_ALERT_METER,
+                    default=configured
+                    if isinstance(configured, str) and configured in selected
+                    else OFF,
+                ): SelectSelector(SelectSelectorConfig(options=meters)),
+                vol.Optional(CONF_WATER_ALERT_RATIO): NumberSelector(
+                    NumberSelectorConfig(
+                        min=1.01, max=100, step=0.01, mode=NumberSelectorMode.BOX
+                    )
+                ),
+                vol.Optional(CONF_WATER_ALERT_GALLONS): NumberSelector(
+                    NumberSelectorConfig(
+                        min=1, max=100_000, step=1, mode=NumberSelectorMode.BOX
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                schema, dict(user_input or self.config_entry.options)
             ),
             errors=errors,
         )

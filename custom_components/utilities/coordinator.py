@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from hashlib import sha256
 from urllib.parse import urlencode
 from uuid import UUID
@@ -36,6 +36,7 @@ from .models import (
     valid_system,
 )
 from .repairs import AUTH_REASONS
+from .usage_spike import WaterAlert, WaterAlertOptions
 
 _LOGGER = logging.getLogger(__name__)
 REPAIRS = (
@@ -75,6 +76,8 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
         self._auth_coverage: tuple[Coverage, ...] = ()
         self._repairable_auth_accounts: set[str] = set()
         self._identity_task: asyncio.Task[RepairIdentities] | None = None
+        self._water_alert: WaterAlert | None = None
+        self._water_alert_task: asyncio.Task[None] | None = None
 
     @callback
     def stop(self) -> None:
@@ -86,6 +89,8 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
             self._auth_task.cancel()
         if self._identity_task is not None:
             self._identity_task.cancel()
+        if self._water_alert_task is not None:
+            self._water_alert_task.cancel()
         for issue in REPAIRS:
             ir.async_delete_issue(self.hass, DOMAIN, f"{self.entry.entry_id}_{issue}")
         self._async_update_automatic_repairs((), {})
@@ -329,6 +334,58 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
             raise UpdateFailed("Utilities is unavailable")
         return response.json()
 
+    @callback
+    def _async_schedule_water_alert(self, summary: Summary) -> None:
+        if self._water_alert_task is not None and not self._water_alert_task.done():
+            return
+        options = WaterAlertOptions.configured(self.entry.options)
+        if self._water_alert is not None and self._water_alert.options != options:
+            self._water_alert = None
+        if options is None or summary.last_imported_at is None:
+            return
+        if self._water_alert is None:
+            self._water_alert = WaterAlert(self.hass, self.entry.entry_id, options)
+        self._water_alert_task = self.entry.async_create_background_task(
+            self.hass,
+            self._async_check_water_alert(self._water_alert, summary.last_imported_at),
+            "Utilities water use check",
+            eager_start=False,
+        )
+
+    async def async_finish_water_alert(self) -> None:
+        """Cancel the read or let an already-shown alert finish saving."""
+        task = self._water_alert_task
+        if task is None or task.done():
+            return
+        if self._water_alert is None or not self._water_alert.saving:
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    async def _async_check_water_alert(
+        self, water_alert: WaterAlert, imported_at: datetime
+    ) -> None:
+        try:
+            await water_alert.async_check(
+                imported_at,
+                self.read,
+                lambda: (
+                    self.active
+                    and self.entry.state is ConfigEntryState.LOADED
+                    and WaterAlertOptions.configured(self.entry.options)
+                    == water_alert.options
+                ),
+            )
+        except (
+            ClientError,
+            ConfigEntryAuthFailed,
+            OSError,
+            ResponseTooLarge,
+            TimeoutError,
+            UpdateFailed,
+            ValueError,
+        ):
+            _LOGGER.debug("Cannot check measured water use")
+
     async def identity_rows(self, route: str) -> list[object]:
         """Read one bounded listing, never a separate request for each account."""
         rows: list[object] = []
@@ -468,6 +525,7 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
             raise UpdateFailed("Cannot read Utilities") from err
         energy_incomplete = False
         if self.active and self.entry.state is ConfigEntryState.LOADED:
+            self._async_schedule_water_alert(summary)
             try:
                 energy_incomplete = await async_update_energy(
                     self.hass,

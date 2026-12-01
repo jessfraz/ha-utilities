@@ -35,6 +35,23 @@
       "cannot_connect": "Cannot verify the discovered Utilities service."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Water usage alert",
+        "description": "Choose a meter with measured gallon readings and set both thresholds using its history. The alert compares a complete local day with the median of the previous four matching weekdays.",
+        "data": {
+          "water_alert_meter": "Water meter",
+          "water_alert_ratio": "Minimum multiple of usual use",
+          "water_alert_gallons": "Minimum additional gallons"
+        }
+      }
+    },
+    "error": {
+      "water_meters_unavailable": "The water meter list is unavailable. Try again when Utilities is connected.",
+      "invalid_water_alert": "Choose a water meter and fill in both thresholds."
+    }
+  },
   "entity": {
     "sensor": {
       "accounts": {
