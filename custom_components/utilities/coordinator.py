@@ -36,13 +36,7 @@ from .models import (
     valid_system,
 )
 from .repairs import AUTH_REASONS
-from .usage_spike import (
-    CONF_WATER_ALERT_GALLONS,
-    CONF_WATER_ALERT_METER,
-    CONF_WATER_ALERT_RATIO,
-    WaterAlert,
-    WaterAlertOptions,
-)
+from .usage_spike import WaterAlert, WaterAlertOptions
 
 _LOGGER = logging.getLogger(__name__)
 REPAIRS = (
@@ -342,31 +336,30 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
 
     @callback
     def _async_schedule_water_alert(self, summary: Summary) -> None:
-        try:
-            options = WaterAlertOptions.parse(
-                self.entry.options.get(CONF_WATER_ALERT_METER),
-                self.entry.options.get(CONF_WATER_ALERT_RATIO),
-                self.entry.options.get(CONF_WATER_ALERT_GALLONS),
-            )
-        except ValueError:
-            options = None
+        if self._water_alert_task is not None and not self._water_alert_task.done():
+            return
+        options = WaterAlertOptions.configured(self.entry.options)
         if self._water_alert is not None and self._water_alert.options != options:
-            if self._water_alert_task is not None:
-                self._water_alert_task.cancel()
             self._water_alert = None
         if options is None or summary.last_imported_at is None:
             return
         if self._water_alert is None:
             self._water_alert = WaterAlert(self.hass, self.entry.entry_id, options)
-        if self._water_alert_task is None or self._water_alert_task.done():
-            self._water_alert_task = self.entry.async_create_background_task(
-                self.hass,
-                self._async_check_water_alert(
-                    self._water_alert, summary.last_imported_at
-                ),
-                "Utilities water use check",
-                eager_start=False,
-            )
+        self._water_alert_task = self.entry.async_create_background_task(
+            self.hass,
+            self._async_check_water_alert(self._water_alert, summary.last_imported_at),
+            "Utilities water use check",
+            eager_start=False,
+        )
+
+    async def async_finish_water_alert(self) -> None:
+        """Cancel the read or let an already-shown alert finish saving."""
+        task = self._water_alert_task
+        if task is None or task.done():
+            return
+        if self._water_alert is None or not self._water_alert.saving:
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
     async def _async_check_water_alert(
         self, water_alert: WaterAlert, imported_at: datetime
@@ -378,7 +371,8 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
                 lambda: (
                     self.active
                     and self.entry.state is ConfigEntryState.LOADED
-                    and self._water_alert is water_alert
+                    and WaterAlertOptions.configured(self.entry.options)
+                    == water_alert.options
                 ),
             )
         except (

@@ -150,7 +150,7 @@ async def test_measured_water_alert_from_import_through_home_assistant(
     ).status == 204
     now = dt_util.now()
     midnight = datetime.combine(
-        now.date() - timedelta(days=1), time.min, dt_util.DEFAULT_TIME_ZONE
+        now.date() - timedelta(days=2), time.min, dt_util.DEFAULT_TIME_ZONE
     )
     meter = "example-water"
     account = "example-water-account"
@@ -199,8 +199,11 @@ async def test_measured_water_alert_from_import_through_home_assistant(
             for week in range(1, 5)
         ]
         + [
-            interval(midnight - timedelta(days=1), 24, 2000, "unknown"),
             interval(midnight, 12, 300, "actual"),
+            # If the unknown interval counted, the newer day would look
+            # complete and hide the preceding day's measured spike.
+            interval(midnight + timedelta(days=1), 12, 2000, "unknown"),
+            interval(midnight + timedelta(hours=36), 12, 100, "actual"),
         ]
     )
     step = await hass.config_entries.options.async_init(entry.entry_id)

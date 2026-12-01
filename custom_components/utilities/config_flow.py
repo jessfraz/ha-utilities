@@ -8,6 +8,7 @@ from aiohttp import ClientError
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
@@ -189,6 +190,8 @@ class WaterAlertOptionsFlow(OptionsFlow):
         meters: list[SelectOptionDict] = [SelectOptionDict(value=OFF, label="Off")]
         errors: dict[str, str] = {}
         try:
+            if self.config_entry.state is not ConfigEntryState.LOADED:
+                raise ValueError("Utilities is unavailable")
             for item in await self.config_entry.runtime_data.identity_rows(
                 "/v1/accounts"
             ):

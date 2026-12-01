@@ -1,6 +1,6 @@
 """Detect unusually high water use using complete, measured local days."""
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -29,6 +29,17 @@ class WaterAlertOptions:
     service: str
     ratio: Decimal
     gallons: Decimal
+
+    @classmethod
+    def configured(cls, options: Mapping[str, object]) -> WaterAlertOptions | None:
+        try:
+            return cls.parse(
+                options.get(CONF_WATER_ALERT_METER),
+                options.get(CONF_WATER_ALERT_RATIO),
+                options.get(CONF_WATER_ALERT_GALLONS),
+            )
+        except ValueError:
+            return None
 
     @classmethod
     def parse(cls, meter: object, ratio: object, gallons: object) -> WaterAlertOptions:
@@ -84,29 +95,28 @@ def _total_gallons(
 
 
 def compare_days(rows: list[Usage], now: datetime) -> DailyWaterUse | None:
-    """Compare the latest reported day to the preceding four matching weekdays."""
+    """Compare the newest complete day to the preceding four matching weekdays."""
     ordered = sorted(rows, key=lambda row: row.start)
     today = dt_util.as_local(now).date()
-    candidate = next(
-        (
-            dt_util.as_local(row.start).date()
-            for row in reversed(ordered)
-            if row.start < _midnight(today)
-        ),
-        None,
-    )
-    if candidate is None or today - candidate > MAX_READ_AGE:
-        return None
-    days = [candidate - timedelta(weeks=weeks) for weeks in range(5)]
-    numbers: list[Decimal] = []
-    for day in days:
-        total = _total_gallons(
+
+    def daily_total(day: date) -> Decimal | None:
+        return _total_gallons(
             ordered, _midnight(day), _midnight(day + timedelta(days=1))
         )
-        if total is None:
-            return None
-        numbers.append(total)
-    return DailyWaterUse(candidate, numbers[0], median(numbers[1:]))
+
+    for age in range(1, MAX_READ_AGE.days + 1):
+        day = today - timedelta(days=age)
+        current = daily_total(day)
+        if current is None:
+            continue
+        baseline: list[Decimal] = []
+        for weeks in range(1, 5):
+            amount = daily_total(day - timedelta(weeks=weeks))
+            if amount is None:
+                return None
+            baseline.append(amount)
+        return DailyWaterUse(day, current, median(baseline))
+    return None
 
 
 class WaterAlert:
@@ -121,6 +131,7 @@ class WaterAlert:
         self._identity = f"{DOMAIN}.{entry_id}.water_alert.{meter_key}"
         self._store = Store[str](hass, 1, self._identity)
         self._checked: tuple[date, datetime] | None = None
+        self.saving = False
 
     async def async_check(
         self,
@@ -156,6 +167,7 @@ class WaterAlert:
                 and row.state not in {"complete", "partial"}
                 for row in coverage
             ):
+                self._checked = marker
                 return
             for item in items:
                 row = Usage.parse(item)
@@ -172,6 +184,7 @@ class WaterAlert:
             seen_cursors.add(cursor)
             query["page"] = cursor
         else:
+            self._checked = marker
             return
         use = compare_days(readings, now)
         if use is not None and use.exceeds(self.options):
@@ -179,11 +192,11 @@ class WaterAlert:
             last_alert = await self._store.async_load()
             if not active():
                 return
-            # Persist the cutoff before showing the alert so dismissal or a
-            # Home Assistant reload cannot generate a second alert for this day.
             if last_alert is None or last_alert < day:
-                await self._store.async_save(day)
-                if active():
+                # Notify while this entry owns the action. Unload waits for the
+                # local write and cannot publish after ownership has ended.
+                self.saving = True
+                try:
                     persistent_notification.async_create(
                         self.hass,
                         f"On {day}, the meter reported {use.gallons:,.0f} gallons. "
@@ -192,4 +205,7 @@ class WaterAlert:
                         title="Unusually high water use",
                         notification_id=self._identity,
                     )
+                    await self._store.async_save(day)
+                finally:
+                    self.saving = False
         self._checked = marker

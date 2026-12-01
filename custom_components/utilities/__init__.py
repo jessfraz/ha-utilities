@@ -53,6 +53,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: UtilitiesConfigEntry) -
     coordinator.active = False
     unloaded = False
     try:
+        await coordinator.async_finish_water_alert()
         unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     finally:
         if unloaded:

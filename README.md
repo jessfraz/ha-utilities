@@ -110,7 +110,7 @@ ha-utilities sync all --account ACCOUNT_ID
 
 In **Devices & services → Utilities → Configure**, select a water meter and
 enter both thresholds using its measured history. Utilities compares the
-latest reported local day with the median of the previous four matching
+newest complete local day with the median of the previous four matching
 weekdays. It shows one Home Assistant notification when usage is above the
 selected multiple and the increase meets the minimum gallons.
 
