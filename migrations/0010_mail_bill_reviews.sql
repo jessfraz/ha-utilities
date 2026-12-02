@@ -20,3 +20,10 @@ CREATE TABLE mail_bill_reviews (
 CREATE INDEX mail_bill_review_queue ON mail_bill_reviews(deployment,status,created_at DESC,id DESC);
 CREATE INDEX mail_bill_review_documents ON mail_bill_reviews(deployment,document_digest);
 CREATE INDEX mail_bill_review_bill ON mail_bill_reviews(deployment,bill_id) WHERE bill_id IS NOT NULL;
+
+CREATE TABLE mail_bill_aliases (
+    origin_id TEXT NOT NULL REFERENCES import_origins(id) ON DELETE CASCADE,
+    reference TEXT NOT NULL CHECK(json_valid(reference)),
+    canonical TEXT NOT NULL CHECK(json_valid(canonical)),
+    PRIMARY KEY(origin_id,reference)
+) WITHOUT ROWID;

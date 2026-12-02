@@ -55,6 +55,11 @@ const SAVE_ACCOUNT_LINK: &str =
     "INSERT INTO mail_bill_accounts(deployment,provider,fingerprint,origin_id)
     VALUES(?,?,?,?) ON CONFLICT DO NOTHING";
 
+const ALIASES: &str = "SELECT reference,canonical FROM mail_bill_aliases
+    WHERE origin_id=? AND reference IN (SELECT value FROM json_each(?))";
+const SAVE_ALIAS: &str =
+    "INSERT INTO mail_bill_aliases(origin_id,reference,canonical) VALUES(?,?,?)";
+
 #[derive(Serialize, Deserialize)]
 struct SavedReview {
     view: MailReview,
@@ -533,12 +538,38 @@ pub(crate) async fn reconcile_paper_aliases(
     binding: &AccountBinding,
     input: &mut ImportRequest,
 ) -> Result<bool, ImportError> {
-    let mut aliases = Vec::new();
+    let requested = input
+        .records
+        .iter()
+        .filter_map(|record| match record {
+            ImportRecord::Bill(bill) => Some(&bill.reference),
+            ImportRecord::Payment(payment) => payment.bill.as_ref(),
+            ImportRecord::PropaneDelivery(delivery) => delivery.bill.as_ref(),
+            _ => None,
+        })
+        .map(serde_json::to_string)
+        .collect::<Result<Vec<_>, _>>()?;
+    if requested.is_empty() {
+        return Ok(false);
+    }
+    let mut aliases = BTreeMap::<String, BillReference>::new();
+    for (reference, canonical) in sqlx::query_as::<_, (String, String)>(ALIASES)
+        .bind(&input.account.id)
+        .bind(serde_json::to_string(&requested)?)
+        .fetch_all(&mut **tx)
+        .await?
+    {
+        aliases.insert(reference, serde_json::from_str(&canonical)?);
+    }
     let mut days = BTreeMap::<NaiveDate, Vec<(String, BillInput)>>::new();
     for record in &input.records {
         let ImportRecord::Bill(bill) = record else {
             continue;
         };
+        let reference = serde_json::to_string(&bill.reference)?;
+        if aliases.contains_key(&reference) {
+            continue;
+        }
         if let std::collections::btree_map::Entry::Vacant(day) = days.entry(bill.issued_on) {
             let rows = sqlx::query_as::<_, (String, String)>(SAME_DAY_PAPER_BILLS)
                 .bind(&binding.id)
@@ -579,7 +610,15 @@ pub(crate) async fn reconcile_paper_aliases(
             alias = Some(existing.reference.clone());
         }
         if let Some(alias) = alias {
-            aliases.push((bill.reference.clone(), alias));
+            // Persist with the reconciled invoice. A receipt in a later
+            // payment-only request can then attach to the same bill.
+            sqlx::query(SAVE_ALIAS)
+                .bind(&input.account.id)
+                .bind(&reference)
+                .bind(serde_json::to_string(&alias)?)
+                .execute(&mut **tx)
+                .await?;
+            aliases.insert(reference, alias);
         }
     }
     for record in &mut input.records {
@@ -590,7 +629,7 @@ pub(crate) async fn reconcile_paper_aliases(
             _ => None,
         };
         if let Some(reference) = reference
-            && let Some((_, canonical)) = aliases.iter().find(|(old, _)| old == reference)
+            && let Some(canonical) = aliases.get(&serde_json::to_string(reference)?)
         {
             *reference = canonical.clone();
         }

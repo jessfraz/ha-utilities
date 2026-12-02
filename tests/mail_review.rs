@@ -51,12 +51,7 @@ fn account() -> ImportAccount {
     }
 }
 
-async fn digital(
-    app: &App,
-    bill: BillInput,
-    document: &[u8],
-    has_receipt: bool,
-) -> reqwest::Response {
+async fn digital(app: &App, mut bill: BillInput, document: &[u8]) -> reqwest::Response {
     let sha256 = digest(document);
     Client::new()
         .put(format!("{}/v1/documents/{sha256}", app.url))
@@ -68,34 +63,16 @@ async fn digital(
         .unwrap()
         .error_for_status()
         .unwrap();
-    let mut bill = bill;
     bill.sources = vec![SourceRef {
         sha256,
         role: SourceRole::Invoice,
         pages: vec![],
     }];
-    let payment = has_receipt.then(|| {
-        ImportRecord::Payment(PaymentInput {
-            reference: "fixture-card-receipt".to_owned(),
-            bill: Some(bill.reference.clone()),
-            paid_on: bill.issued_on,
-            amount_minor: bill.totals.amount_due_minor.unwrap(),
-            status: PaymentStatus::Confirmed,
-            sources: vec![SourceRef {
-                role: SourceRole::PaymentConfirmation,
-                ..bill.sources[0].clone()
-            }],
-            replaces_revision: None,
-        })
-    });
-    let mut records = vec![ImportRecord::Bill(bill)];
-    records.extend(payment);
     let payload = ImportRequest {
         account: account(),
         currency: "USD".to_owned(),
-        records,
+        records: vec![ImportRecord::Bill(bill)],
     };
-
     post(app, "imports").json(&payload).send().await.unwrap()
 }
 
@@ -171,7 +148,7 @@ async fn first_scan_waits_for_exact_match_then_deduplicates_in_either_arrival_or
         5_000,
         BillReference::InvoiceNumber("123456789".to_owned()),
     );
-    digital(&app, month_one, b"original electronic statement", false)
+    digital(&app, month_one, b"original electronic statement")
         .await
         .error_for_status()
         .unwrap();
@@ -250,16 +227,38 @@ async fn first_scan_waits_for_exact_match_then_deduplicates_in_either_arrival_or
             .related
             .is_empty()
     );
-    for _ in 0..2 {
-        digital(
-            &app,
-            digital_again.clone(),
-            b"independently formatted electronic statement and receipt",
-            true,
-        )
+    let electronic = b"independently formatted electronic statement and receipt";
+    let payment = PaymentInput {
+        reference: "fixture-card-receipt".to_owned(),
+        bill: Some(digital_again.reference.clone()),
+        paid_on: digital_again.issued_on,
+        amount_minor: digital_again.totals.amount_due_minor.unwrap(),
+        status: PaymentStatus::Confirmed,
+        sources: vec![SourceRef {
+            sha256: digest(electronic),
+            role: SourceRole::PaymentConfirmation,
+            pages: vec![],
+        }],
+        replaces_revision: None,
+    };
+    // The digital invoice and later payment normally arrive in separate imports.
+    digital(&app, digital_again, electronic)
         .await
         .error_for_status()
         .unwrap();
+    let payment_only = ImportRequest {
+        account: account(),
+        currency: "USD".to_owned(),
+        records: vec![ImportRecord::Payment(payment)],
+    };
+    for _ in 0..2 {
+        post(&app, "imports")
+            .json(&payment_only)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
     }
     let retained = app.store.bill_details("demo", &third_id).await.unwrap();
     assert_eq!(retained.bill.record.sources().len(), 2);
