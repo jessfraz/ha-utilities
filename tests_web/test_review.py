@@ -15,7 +15,7 @@ async def test_skip_link_preserves_the_active_view_and_focuses_main(
 ) -> None:
     page = utility_page
     await open_app(page, web_backend)
-    await page.get_by_role("button", name="Bills", exact=True).click()
+    await page.get_by_role("link", name="Bills", exact=True).click()
     await expect(page.locator(".data-table tbody tr")).to_have_count(25)
     await page.get_by_role("link", name="Skip to content", exact=True).focus()
     await page.keyboard.press("Enter")
@@ -29,7 +29,7 @@ async def test_default_collections_include_recent_exceptions(
 ) -> None:
     page = utility_page
     await open_app(page, web_backend)
-    await page.get_by_role("button", name="Trash collections", exact=True).click()
+    await page.get_by_role("link", name="Trash collections", exact=True).click()
     await expect(
         page.locator(".data-table tbody .badge").filter(
             has_text=re.compile("^Exception$")
@@ -45,7 +45,7 @@ async def test_sync_is_disabled_with_a_reason_for_each_unconfigured_provider(
 ) -> None:
     page = utility_page
     await open_app(page, web_backend)
-    await page.get_by_role("button", name="Settings", exact=True).click()
+    await page.get_by_role("link", name="Settings", exact=True).click()
     for company in ("Waste Management", "Bayou"):
         dialog = await open_connection_settings(page, company)
         await expect(
@@ -62,7 +62,7 @@ async def test_expired_native_session_preserves_saved_bills_and_returns_to_the_v
 ) -> None:
     page = utility_page
     await open_app(page, web_backend)
-    await page.get_by_role("button", name="Bills", exact=True).click()
+    await page.get_by_role("link", name="Bills", exact=True).click()
     await expect(page.locator(".data-table tbody tr")).to_have_count(25)
     await page.context.clear_cookies()
     await page.get_by_role("button", name="Refresh local utility data").click()
@@ -152,7 +152,7 @@ async def test_browser_back_closes_the_bill_dialog_on_a_real_view_change(
 ) -> None:
     page = utility_page
     await open_app(page, web_backend)
-    await page.get_by_role("button", name="Bills", exact=True).click()
+    await page.get_by_role("link", name="Bills", exact=True).click()
     await expect(page.locator(".data-table tbody tr")).to_have_count(25)
     await page.locator(".data-table tbody tr").first.get_by_role("button").click()
     await expect(page.get_by_role("dialog", name="Bill details")).to_be_visible()
@@ -174,7 +174,7 @@ async def test_overview_and_bill_table_explain_missing_balances_and_provider_sta
             exact=True,
         )
     ).to_be_visible()
-    await page.get_by_role("button", name="Bills", exact=True).click()
+    await page.get_by_role("link", name="Bills", exact=True).click()
     await page.get_by_label("Account", exact=True).select_option("demo-energy")
     await page.get_by_role("button", name="Apply filters", exact=True).click()
     await expect(page.locator(".data-table tbody tr")).to_have_count(25)

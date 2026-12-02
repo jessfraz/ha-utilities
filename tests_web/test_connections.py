@@ -227,7 +227,7 @@ async def sign_in(page: Page, fixture: ConnectionBackend) -> None:
 
 
 async def reopen_connection_settings(page: Page) -> None:
-    await page.get_by_role("button", name="Settings", exact=True).click()
+    await page.get_by_role("link", name="Settings", exact=True).click()
     await page.get_by_role("button", name="Connection settings", exact=True).click()
     await expect(page.get_by_role("dialog")).to_be_visible()
 
@@ -241,7 +241,7 @@ async def start_connection(
 ) -> None:
     owner = page.page if isinstance(page, Frame) else page
     if not from_overview:
-        await page.get_by_role("button", name="Settings", exact=True).click()
+        await page.get_by_role("link", name="Settings", exact=True).click()
         await expect(
             page.get_by_role("heading", name="Settings", exact=True)
         ).to_be_visible()
@@ -1266,7 +1266,7 @@ async def test_sync_progress_stays_visible_outside_settings(
             await page.get_by_role("button", name="Sync account", exact=True).click()
             await expect(dialog.locator(".sync-status")).to_contain_text("Syncing")
             await dialog.get_by_role("button", name="Close utility connection").click()
-            await page.get_by_role("button", name="Bills", exact=True).click()
+            await page.get_by_role("link", name="Bills", exact=True).click()
             await expect(status).to_have_text(progress)
             await page.reload()
             await expect(status).to_have_text(progress)

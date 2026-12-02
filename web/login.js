@@ -34,7 +34,7 @@ form.addEventListener('submit', async (event) => {
       return;
     }
     form.reset();
-    const view = /^#(?:overview|bills|collections|usage|settings)$/.test(location.hash) ? location.hash : '';
+    const view = /^#(?:overview|bills|collections|usage|settings)(?:\/bill\/(?:[A-Za-z0-9_.-]|%3A){1,512}(?:\/documents)?)?$/.test(location.hash) ? location.hash : '';
     location.replace(`./${view}`);
   } catch {
     errorNotice.textContent = 'Utilities could not be reached. Check the connection and try again.';
