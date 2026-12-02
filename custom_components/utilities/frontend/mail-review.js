@@ -1,6 +1,6 @@
 const panel = 'utilities-mail-review';
 const base = 'utilities/v1/mail-bills';
-const scanRoute = /^\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/([A-Za-z0-9_-]{1,200})\/?$/;
+const scanRoute = /^\/(?:scan\/)?([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/([A-Za-z0-9_-]{1,200})\/?$/;
 const reviewRoute = /^\/review\/([a-f0-9]{64})\/?$/;
 const names = {
   lvmwd: 'Las Virgenes Municipal Water District',
@@ -69,6 +69,9 @@ function amountMinor(value) {
 
 class UtilitiesMailReview extends HTMLElement {
   #hass;
+  #navigation;
+  #header = element('header');
+  #main = element('main');
   #path;
   #opened;
   #controller;
@@ -82,13 +85,28 @@ class UtilitiesMailReview extends HTMLElement {
     const css = element('link');
     css.rel = 'stylesheet';
     css.href = new URL('./mail-review.css', import.meta.url).href;
-    const main = element('main');
-    const header = element('header');
-    header.append(element('h1', 'Paper bills'), link('Review queue', `/${panel}`));
+    this.#header.append(element('h1', 'Paper bills'));
     this.#status.setAttribute('role', 'status');
     this.#status.setAttribute('aria-live', 'polite');
-    main.append(header, this.#status, this.#contents);
-    root.append(css, main);
+    this.#main.append(this.#header, this.#status, this.#contents);
+    root.append(css, this.#main);
+  }
+
+  set navigation(value) {
+    this.#navigation = value;
+    this.toggleAttribute('embedded', Boolean(value));
+    if (value) this.#main.setAttribute('role', 'presentation');
+    else this.#main.removeAttribute('role');
+  }
+
+  #link(label, path) {
+    const node = link(label, this.#navigation?.url(path) ?? `/${panel}${path}`);
+    if (this.#navigation) node.addEventListener('click', event => {
+      if (!this.#navigation.isPlainClick(event)) return;
+      event.preventDefault();
+      this.#navigation.go(path);
+    });
+    return node;
   }
 
   set hass(value) { this.#hass = value; this.#start(); }
@@ -114,7 +132,9 @@ class UtilitiesMailReview extends HTMLElement {
     this.#contents.replaceChildren();
     this.#status.textContent = 'Loading paper bills…';
     const signal = this.#controller.signal;
-    this.#load(this.#path, signal).catch(error => this.#error(error, signal));
+    this.#header.querySelector('a')?.remove();
+    if (this.#path && this.#path !== '/') this.#header.append(this.#link('Review queue', ''));
+    this.#open(this.#path, signal).catch(error => this.#error(error, signal));
   }
 
   #error(error, signal) {
@@ -142,7 +162,16 @@ class UtilitiesMailReview extends HTMLElement {
     return value;
   }
 
-  async #load(path, signal) {
+  async #open(path, signal) {
+    if (!this.#navigation && location.pathname.split('/')[1] === panel) {
+      const kit = await import('./kit.js').catch(() => null);
+      signal.throwIfAborted();
+      const host = kit?.homeAssistantReviewHost?.();
+      const scan = scanRoute.exec(path);
+      const publicPath = scan ? `/scan/${scan[1]}/${scan[2]}` : path.replace(/\/$/, '');
+      const url = host?.panelUrl('utilities', `/paper-bills${publicPath}`);
+      if (url && host.navigate(url, { replace: true })) return;
+    }
     const selected = reviewRoute.exec(path);
     if (selected) {
       await this.#show(await this.#request(`${base}/reviews/${selected[1]}`, signal), signal);
@@ -165,7 +194,8 @@ class UtilitiesMailReview extends HTMLElement {
         try {
           const intake = await this.#request(`${base}/scan`, signal, { body: { instance_id, item_id, revision: item.revision } });
           if (!/^[a-f0-9]{64}$/.test(intake.review_id)) throw new Error('The scan review was not saved.');
-          await this.#show(await this.#request(`${base}/reviews/${intake.review_id}`, signal), signal);
+          if (this.#navigation) this.#navigation.go(`/review/${intake.review_id}`);
+          else await this.#show(await this.#request(`${base}/reviews/${intake.review_id}`, signal), signal);
         } catch (error) { this.#error(error, signal); open.disabled = false; }
       });
       choices.append(open);
@@ -203,7 +233,7 @@ class UtilitiesMailReview extends HTMLElement {
     for (const row of result.items) {
       const card = element('article');
       const issuer = names[row.draft.issuer] ?? 'Unidentified sender';
-      card.append(link(issuer, `/${panel}/review/${encodeURIComponent(row.id)}`));
+      card.append(this.#link(issuer, `/review/${encodeURIComponent(row.id)}`));
       if (row.draft.issued_on) card.append(element('p', row.draft.issued_on));
       if (row.reason) card.append(element('p', reasons[row.reason]));
       rows.append(card);
