@@ -1,4 +1,4 @@
-import { createAppNavigation, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, setNotice } from './shell.js';
+import { createAppNavigation, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, setNotice } from './shell.js';
 import { createConnections } from './connections.js';
 
 const byId = (id) => document.getElementById(id);
@@ -15,6 +15,7 @@ const views = {
   bills: ['Bills', 'Billing history, charges, and source documents.'],
   collections: ['Trash collections', 'Scheduled pickups, completion reports, and exceptions.'],
   usage: ['Usage', 'Billed quantities and meter intervals from your utilities.'],
+  ...(isIngress ? { 'paper-bills': ['Paper bills', 'Review paper bills received in Mail.'] } : {}),
   settings: ['Settings', 'Utility connections and sync.'],
 };
 const names = {
@@ -207,6 +208,13 @@ const navigation = createAppNavigation({
     const [next, dialog, id, section, ...extra] = path.slice(1).split('/');
     if (!Object.hasOwn(views, next) || extra.length) return null;
     if (!dialog && !id && !section) return { view: next };
+    if (next === 'paper-bills') {
+      if (dialog === 'review' && /^[a-f0-9]{64}$/.test(id) && !section)
+        return { view: next, paperPath: `/review/${id}` };
+      if (dialog === 'scan' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id) && section && /^[A-Za-z0-9_-]{1,200}$/.test(section))
+        return { view: next, paperPath: `/scan/${id}/${section}` };
+      return null;
+    }
     if (dialog === 'bill' && id && (!section || section === 'documents')) {
       try {
         const bill = decodeURIComponent(id);
@@ -215,7 +223,7 @@ const navigation = createAppNavigation({
     }
     return null;
   },
-  format: (route) => route.view === 'overview' && !route.id ? '/' : `/${route.view}${route.id ? `/bill/${encodeURIComponent(route.id)}${route.documents ? '/documents' : ''}` : ''}`,
+  format: (route) => route.view === 'overview' && !route.id ? '/' : `/${route.view}${route.paperPath ?? ''}${route.id ? `/bill/${encodeURIComponent(route.id)}${route.documents ? '/documents' : ''}` : ''}`,
   fallback: (path) => {
     const next = path.split('/')[1];
     return Object.hasOwn(views, next) ? { view: next } : home;
@@ -237,6 +245,7 @@ async function renderRoute(route, opener) {
   activeRoute = route;
   const changed = route.view !== view;
   view = route.view;
+  if (changed && previous.view === 'paper-bills') content.querySelector('utilities-mail-review')?.remove();
   if (ready && view === 'collections' && !accountsFor('collections').length)
     return navigation.go(home, { replace: true });
   const closing = detail.open && !route.id;
@@ -244,7 +253,7 @@ async function renderRoute(route, opener) {
     detailController?.abort();
     detail.close();
   }
-  if (changed) await renderView();
+  if (changed || (view === 'paper-bills' && previous.paperPath !== route.paperPath)) await renderView();
   if (activeRoute !== route || !ready) return;
   signInAgain.href = `login#${view}`;
   if (route.id) {
@@ -579,6 +588,7 @@ async function renderView() {
   showNotice('');
   try {
     if (view === 'overview') await renderOverview(controller.signal, current);
+    else if (view === 'paper-bills') await renderPaperBills(controller.signal);
     else if (view === 'settings') renderSettings();
     else if (view === 'usage') await renderUsage(controller.signal, current);
     else await renderList(view, controller.signal, current);
@@ -587,6 +597,30 @@ async function renderView() {
   } finally {
     if (current === generation) content.setAttribute('aria-busy', 'false');
   }
+}
+
+async function renderPaperBills(signal) {
+  const host = homeAssistantReviewHost();
+  if (!host) {
+    content.replaceChildren(empty('Paper bills unavailable', 'Open Utilities from the Home Assistant sidebar to review paper bills.'));
+    return;
+  }
+  let panel = content.querySelector('utilities-mail-review');
+  if (!panel) {
+    content.replaceChildren();
+    await import('/utilities-review-assets/mail-review.js');
+    if (signal.aborted) return;
+    panel = document.createElement('utilities-mail-review');
+    const route = path => ({ view: 'paper-bills', paperPath: path || undefined });
+    panel.navigation = {
+      url: path => navigation.url(route(path)).href,
+      go: path => navigation.go(route(path)),
+      isPlainClick: isPlainNavigationClick,
+    };
+    panel.hass = host;
+    content.replaceChildren(panel);
+  }
+  panel.route = { path: activeRoute.paperPath ?? '' };
 }
 
 async function renderOverview(signal, current) {

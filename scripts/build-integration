@@ -68,6 +68,9 @@ def main() -> None:
     helper = integration / "_app_kit"
     members.extend(helper / name for name in [*receipt["files"], "source.json"])
     entries = [(path.relative_to(integration).as_posix(), path) for path in members]
+    entries.append(
+        ("frontend/kit.js", Path(ui["manifest_path"]).parent / "src/index.js")
+    )
     entries.append(("LICENSE", root / "LICENSE"))
     names = [name for name, _ in entries]
     if (

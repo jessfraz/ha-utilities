@@ -4,6 +4,15 @@
   font-family: var(--paper-font-body1_-_font-family, system-ui, sans-serif);
 }
 
+:host([embedded]) {
+  --primary-text-color: var(--ink);
+  --secondary-text-color: var(--muted);
+  --primary-color: var(--focus);
+  --card-background-color: var(--paper);
+  --divider-color: var(--line);
+}
+:host([embedded]) main { margin: 0; padding: 0; max-width: none; }
+:host([embedded]) h1 { display: none; }
 main { margin: 0 auto; padding: 1.5rem; max-width: 58rem; }
 header, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; }
 header { justify-content: space-between; }
