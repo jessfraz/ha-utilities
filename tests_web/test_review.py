@@ -147,7 +147,7 @@ async def test_expired_ingress_session_points_back_to_home_assistant_not_native_
                 await browser.close()
 
 
-async def test_browser_back_closes_the_bill_dialog_on_a_real_view_change(
+async def test_back_returns_from_bill_details_to_bills_then_overview(
     utility_page: Page, web_backend: WebBackend
 ) -> None:
     page = utility_page
@@ -158,6 +158,8 @@ async def test_browser_back_closes_the_bill_dialog_on_a_real_view_change(
     await expect(page.get_by_role("dialog", name="Bill details")).to_be_visible()
     await page.go_back()
     await expect(page.get_by_role("dialog", name="Bill details")).to_be_hidden()
+    await expect(page.get_by_role("heading", name="Bills", exact=True)).to_be_visible()
+    await page.go_back()
     await expect(
         page.get_by_role("heading", name="Overview", exact=True)
     ).to_be_visible()
