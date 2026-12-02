@@ -120,6 +120,21 @@ baseline. An actual zero is valid, a missing interval is not. The latest
 day must be within seven days. Portal imports can arrive days after usage.
 The alert is off until configured.
 
+## Paper bills from Mail
+
+In Home Assistant, open **Paper bills** in Utilities or **Review in Utilities**
+on a completed Mail scan. Utilities retains the original PDF with the scoped
+Mail reference. The review queue shows unclear or conflicting statements
+without posting them to the ledger.
+
+Match the initial statement for an account to an existing import account and
+verify the printed account number against the original. Save that exact match
+to route future unambiguous water, propane, and Spectrum bills automatically.
+Utilities attaches a second copy to a matching bill even when its PDF differs.
+It records no payments from balances printed on a bill. SCE stays with Bayou,
+Waste Management copies are archived, and new Starlink service allocations
+stay with the collector.
+
 ## Import billing records
 
 Extract bill details, charge lines, payments, and measurements into a typed

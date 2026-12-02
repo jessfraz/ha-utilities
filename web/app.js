@@ -1,4 +1,4 @@
-import { mountAppShell, setNotice } from './shell.js';
+import { dismissOnBackdrop, mountAppShell, setNotice } from './shell.js';
 import { createConnections } from './connections.js';
 
 const byId = (id) => document.getElementById(id);
@@ -7,6 +7,7 @@ const notice = byId('notice');
 const errorNotice = byId('error');
 const signInAgain = byId('sign-in-again');
 const isIngress = document.documentElement.dataset.ingress === 'true';
+byId('paper-bills').hidden = !isIngress;
 const retry = byId('retry');
 const detail = byId('bill-detail');
 const views = {
@@ -1499,6 +1500,7 @@ document.querySelector('.skip-link').addEventListener('click', (event) => {
 refresh.addEventListener('click', () => load());
 retry.addEventListener('click', () => load());
 byId('close-detail').addEventListener('click', () => detail.close());
+dismissOnBackdrop(detail, () => detail.close());
 detail.addEventListener('close', () => detailController?.abort());
 window.addEventListener('pagehide', () => {
   clearTimeout(syncTimer); syncPollController?.abort(); viewController?.abort(); detailController?.abort(); loadController?.abort();

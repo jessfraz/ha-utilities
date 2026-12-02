@@ -210,6 +210,47 @@
         ],
         "type": "object"
       },
+      "BillDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "amount_due_minor": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "due_on": {
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "issued_on": {
+            "format": "date",
+            "nullable": true,
+            "type": "string"
+          },
+          "issuer": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PaperIssuer"
+              }
+            ],
+            "nullable": true
+          },
+          "period": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Period"
+              }
+            ],
+            "nullable": true
+          },
+          "reference": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "BillReference": {
         "oneOf": [
           {
@@ -1396,6 +1437,197 @@
         ],
         "type": "object"
       },
+      "MailIntakeResult": {
+        "properties": {
+          "review_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewStatus"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "MailReview": {
+        "properties": {
+          "bill_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "document_sha256": {
+            "type": "string"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/BillDraft"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReviewReason"
+              }
+            ],
+            "nullable": true
+          },
+          "source": {
+            "$ref": "#/components/schemas/MailSource"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewStatus"
+          }
+        },
+        "required": [
+          "document_sha256",
+          "draft",
+          "id",
+          "source",
+          "status"
+        ],
+        "type": "object"
+      },
+      "MailReviewDecision": {
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": [
+                  "archive"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "enum": [
+                  "import"
+                ],
+                "type": "string"
+              },
+              "draft": {
+                "$ref": "#/components/schemas/BillDraft"
+              },
+              "origin_id": {
+                "type": "string"
+              },
+              "printed_account": {
+                "type": "string"
+              },
+              "remember_account": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "action",
+              "draft",
+              "origin_id",
+              "printed_account",
+              "remember_account"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MailReviewOrigin": {
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ImportProvider"
+          }
+        },
+        "required": [
+          "account_id",
+          "id",
+          "provider"
+        ],
+        "type": "object"
+      },
+      "MailReviewPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MailReview"
+            },
+            "type": "array"
+          },
+          "next_page": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "MailSource": {
+        "additionalProperties": false,
+        "properties": {
+          "instance_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "item_id",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "MailSubmission": {
+        "additionalProperties": false,
+        "properties": {
+          "manual": {
+            "type": "boolean"
+          },
+          "pages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pdf": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/MailSource"
+          }
+        },
+        "required": [
+          "manual",
+          "pages",
+          "pdf",
+          "source"
+        ],
+        "type": "object"
+      },
       "MeterRead": {
         "additionalProperties": false,
         "properties": {
@@ -1633,6 +1865,17 @@
         ],
         "type": "object"
       },
+      "PaperIssuer": {
+        "enum": [
+          "lvmwd",
+          "superior_propane",
+          "starlink",
+          "spectrum",
+          "southern_california_edison",
+          "waste_management"
+        ],
+        "type": "string"
+      },
       "PaymentStatus": {
         "enum": [
           "confirmed",
@@ -1760,6 +2003,27 @@
         "enum": [
           "billed_water",
           "propane_delivered"
+        ],
+        "type": "string"
+      },
+      "ReviewReason": {
+        "enum": [
+          "unreadable_or_ambiguous",
+          "unmatched_account",
+          "source_conflict",
+          "provider_scope",
+          "bayou_authoritative",
+          "archive_only"
+        ],
+        "type": "string"
+      },
+      "ReviewStatus": {
+        "enum": [
+          "not_bill",
+          "pending",
+          "imported",
+          "duplicate",
+          "archived"
         ],
         "type": "string"
       },
@@ -2335,7 +2599,7 @@
   "info": {
     "description": "Local utility observations and explicit coverage. Bearer owner credential or authenticated HA bridge. Sync reads providers only; no payments or service changes.",
     "title": "Utilities API",
-    "version": "0.1.21"
+    "version": "0.1.22"
   },
   "openapi": "3.0.3",
   "paths": {
@@ -3542,6 +3806,270 @@
         ]
       }
     },
+    "/v1/mail-bills": {
+      "get": {
+        "operationId": "mail_bill_queue",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "$ref": "#/components/schemas/ReviewStatus"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailReviewPage"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "mail"
+        ]
+      }
+    },
+    "/v1/mail-bills/intake": {
+      "post": {
+        "operationId": "mail_bill_intake",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailSubmission"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailIntakeResult"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "mail"
+        ]
+      }
+    },
+    "/v1/mail-bills/origins": {
+      "get": {
+        "operationId": "mail_bill_origins",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MailReviewOrigin"
+                  },
+                  "title": "Array_of_MailReviewOrigin",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "mail"
+        ]
+      }
+    },
+    "/v1/mail-bills/reviews/{id}": {
+      "get": {
+        "operationId": "mail_bill_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailReview"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "mail"
+        ]
+      }
+    },
+    "/v1/mail-bills/reviews/{id}/document": {
+      "get": {
+        "operationId": "mail_bill_document",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "content": {
+              "*/*": {
+                "schema": {}
+              }
+            },
+            "description": ""
+          }
+        },
+        "tags": [
+          "mail"
+        ]
+      }
+    },
+    "/v1/mail-bills/reviews/{id}/review": {
+      "post": {
+        "operationId": "mail_bill_review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailReviewDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailReview"
+                }
+              }
+            },
+            "description": "successful operation",
+            "headers": {
+              "cache-control": {
+                "required": true,
+                "schema": {
+                  "type": "string"
+                },
+                "style": "simple"
+              }
+            }
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "tags": [
+          "mail"
+        ]
+      }
+    },
     "/v1/providers": {
       "get": {
         "operationId": "providers",
@@ -3921,6 +4449,9 @@
     },
     {
       "name": "imports"
+    },
+    {
+      "name": "mail"
     },
     {
       "name": "sync"

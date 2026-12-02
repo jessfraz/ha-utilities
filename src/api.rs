@@ -7,6 +7,10 @@ use crate::{
         ImportAccountPurge, ImportAccountPurgeReceipt, ImportBillPurge, ImportBillPurgeReceipt,
         ImportError, ImportReceipt, ImportRequest, MAX_DOCUMENT_BYTES, MAX_IMPORT_REQUEST_BYTES,
     },
+    mail_review::{
+        MAX_MAIL_REQUEST_BYTES, MailIntakeResult, MailReview, MailReviewDecision, MailReviewOrigin,
+        MailReviewPage, MailReviewQuery, MailSubmission, ReviewStatus,
+    },
     models::*,
     store::{Store, StoreError},
     sync::{Providers, SyncHandle},
@@ -696,6 +700,116 @@ async fn document_get(
         .map_err(|_| HttpError::for_internal_error("response_error".to_owned()))
 }
 
+#[endpoint {method=POST,path="/v1/mail-bills/intake",tags=["mail"],request_body_max_bytes=MAX_MAIL_REQUEST_BYTES}]
+async fn mail_bill_intake(
+    request: RequestContext<Arc<Context>>,
+    body: TypedBody<MailSubmission>,
+) -> Result<PrivateOk<MailIntakeResult>, HttpError> {
+    authorized(&request)?;
+    let context = request.context();
+    Ok(private(
+        context
+            .store
+            .submit_mail_bill(&context.config.deployment, body.into_inner())
+            .await
+            .map_err(import_error)?,
+    ))
+}
+
+#[endpoint {method=GET,path="/v1/mail-bills",tags=["mail"]}]
+async fn mail_bill_queue(
+    request: RequestContext<Arc<Context>>,
+    query: Query<MailReviewQuery>,
+) -> Result<PrivateOk<MailReviewPage>, HttpError> {
+    authorized(&request)?;
+    let context = request.context();
+    let query = query.into_inner();
+    Ok(private(
+        context
+            .store
+            .mail_bill_queue(
+                &context.config.deployment,
+                query.page.as_deref(),
+                query.status.unwrap_or(ReviewStatus::Pending),
+            )
+            .await
+            .map_err(store_error)?,
+    ))
+}
+
+#[endpoint {method=GET,path="/v1/mail-bills/origins",tags=["mail"]}]
+async fn mail_bill_origins(
+    request: RequestContext<Arc<Context>>,
+) -> Result<PrivateOk<Vec<MailReviewOrigin>>, HttpError> {
+    authorized(&request)?;
+    let context = request.context();
+    Ok(private(
+        context
+            .store
+            .mail_bill_origins(&context.config.deployment)
+            .await
+            .map_err(store_error)?,
+    ))
+}
+
+#[endpoint {method=GET,path="/v1/mail-bills/reviews/{id}",tags=["mail"]}]
+async fn mail_bill_get(
+    request: RequestContext<Arc<Context>>,
+    path: Path<RecordPath>,
+) -> Result<PrivateOk<MailReview>, HttpError> {
+    authorized(&request)?;
+    let context = request.context();
+    Ok(private(
+        context
+            .store
+            .mail_bill(&context.config.deployment, &path.into_inner().id)
+            .await
+            .map_err(store_error)?,
+    ))
+}
+
+#[endpoint {method=POST,path="/v1/mail-bills/reviews/{id}/review",tags=["mail"]}]
+async fn mail_bill_review(
+    request: RequestContext<Arc<Context>>,
+    path: Path<RecordPath>,
+    body: TypedBody<MailReviewDecision>,
+) -> Result<PrivateOk<MailReview>, HttpError> {
+    authorized(&request)?;
+    let context = request.context();
+    Ok(private(
+        context
+            .store
+            .review_mail_bill(
+                &context.config.deployment,
+                &path.into_inner().id,
+                body.into_inner(),
+            )
+            .await
+            .map_err(import_error)?,
+    ))
+}
+
+#[endpoint {method=GET,path="/v1/mail-bills/reviews/{id}/document",tags=["mail"]}]
+async fn mail_bill_document(
+    request: RequestContext<Arc<Context>>,
+    path: Path<RecordPath>,
+) -> Result<Response<Body>, HttpError> {
+    authorized(&request)?;
+    let context = request.context();
+    let bytes = context
+        .store
+        .mail_bill_document(&context.config.deployment, &path.into_inner().id)
+        .await
+        .map_err(store_error)?;
+    Response::builder()
+        .header("content-type", "application/pdf")
+        .header("content-disposition", "attachment; filename=paper-bill.pdf")
+        .header("x-content-type-options", "nosniff")
+        .header("cache-control", "no-store")
+        .body(Body::from(bytes))
+        .map_err(|_| HttpError::for_internal_error("response_error".to_owned()))
+}
+
 #[endpoint {method=POST,path="/v1/imports",tags=["imports"],request_body_max_bytes=MAX_IMPORT_REQUEST_BYTES}]
 async fn import_records(
     request: RequestContext<Arc<Context>>,
@@ -1010,7 +1124,7 @@ async fn schema(request: RequestContext<Arc<Context>>) -> Result<Response<Body>,
 
 pub fn description() -> anyhow::Result<ApiDescription<Arc<Context>>> {
     let mut api = ApiDescription::new();
-    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 34] = [
+    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 40] = [
         system.into(),
         health.into(),
         providers.into(),
@@ -1030,6 +1144,12 @@ pub fn description() -> anyhow::Result<ApiDescription<Arc<Context>>> {
         document_put.into(),
         document_get.into(),
         import_records.into(),
+        mail_bill_intake.into(),
+        mail_bill_queue.into(),
+        mail_bill_origins.into(),
+        mail_bill_get.into(),
+        mail_bill_review.into(),
+        mail_bill_document.into(),
         purge_import_account.into(),
         purge_import_bill.into(),
         consolidate_import_accounts.into(),

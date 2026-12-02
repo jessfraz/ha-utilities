@@ -6,7 +6,11 @@ use crate::{
         digest, valid_digest,
     },
     models::{Capability, Coverage, CoverageState, IngestionMode, Observation, ProviderId, Usage},
-    store::{ObservationRow, Store, StoreError, ingestion_mode, queries, require_mode},
+    store::{
+        ObservationRow, Store, StoreError, ingestion_mode,
+        mail_review::{INSERT_DOCUMENT, reconcile_paper_aliases},
+        queries, require_mode,
+    },
 };
 use chrono::Utc;
 use sqlx::{QueryBuilder, Row, Sqlite, Transaction};
@@ -54,8 +58,12 @@ impl Store {
         {
             return Err(ImportError::Invalid);
         }
-        sqlx::query("INSERT INTO import_documents(deployment,digest,bytes) VALUES(?,?,?) ON CONFLICT DO NOTHING")
-            .bind(deployment).bind(sha256).bind(bytes).execute(&self.pool).await?;
+        sqlx::query(INSERT_DOCUMENT)
+            .bind(deployment)
+            .bind(sha256)
+            .bind(bytes)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -172,7 +180,9 @@ impl Store {
             "DELETE FROM import_documents AS d WHERE deployment=?
                 AND digest IN (SELECT value FROM json_each(?))
                 AND NOT EXISTS (SELECT 1 FROM imported_evidence e
-                    WHERE e.deployment=d.deployment AND e.digest=d.digest)",
+                    WHERE e.deployment=d.deployment AND e.digest=d.digest)
+                AND NOT EXISTS (SELECT 1 FROM mail_bill_reviews m
+                    WHERE m.deployment=d.deployment AND m.document_digest=d.digest)",
         )
         .bind(deployment)
         .bind(serde_json::to_string(&digests)?)
@@ -234,7 +244,25 @@ impl Store {
         deployment: &str,
         input: ImportRequest,
     ) -> Result<ImportReceipt, ImportError> {
+        let mut tx = self.pool.begin_with(queries::BEGIN_INGEST).await?;
+        let receipt = Self::import_in_transaction(&mut tx, deployment, input).await?;
+        tx.commit().await?;
+        Ok(receipt)
+    }
+
+    pub(crate) async fn import_in_transaction(
+        tx: &mut Transaction<'_, Sqlite>,
+        deployment: &str,
+        mut input: ImportRequest,
+    ) -> Result<ImportReceipt, ImportError> {
         input.validate()?;
+        // Admit the existing/manual source before aliases or receipt repairs.
+        let binding = import_binding(tx, deployment, &input).await?;
+        Self::reject_purged_bill_records(tx, &input.account.id, &input.records).await?;
+        if reconcile_paper_aliases(tx, deployment, &binding, &mut input).await? {
+            input.validate()?;
+            Self::reject_purged_bill_records(tx, &input.account.id, &input.records).await?;
+        }
         let mut records = input.records.clone();
         for record in &mut records {
             *record.provenance_mut().0 = combined_sources(record.sources().iter());
@@ -247,10 +275,6 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         canonical.sort_unstable();
         let receipt_digest = digest(&serde_json::to_vec(&(&input.currency, &canonical))?);
-        let mut tx = self.pool.begin_with(queries::BEGIN_INGEST).await?;
-        // Admit the manual source before receipts or legacy projection repairs.
-        let binding = import_binding(&mut tx, deployment, &input).await?;
-        Self::reject_purged_bill_records(&mut tx, &input.account.id, &input.records).await?;
         if input.account.services.iter().any(|service| {
             !binding
                 .services
@@ -277,12 +301,10 @@ impl Store {
         )
         .bind(&input.account.id)
         .bind(&receipt_digest)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?;
         if replayed {
-            Self::restore_unknown_usage(&mut tx, &binding, &input.records, &input.account.id)
-                .await?;
-            tx.commit().await?;
+            Self::restore_unknown_usage(tx, &binding, &input.records, &input.account.id).await?;
             return Ok(ImportReceipt {
                 unchanged: records.len(),
                 replayed: true,
@@ -300,12 +322,12 @@ impl Store {
             }
         }
         query.push(")");
-        let stored: i64 = query.build_query_scalar().fetch_one(&mut *tx).await?;
+        let stored: i64 = query.build_query_scalar().fetch_one(&mut **tx).await?;
         if usize::try_from(stored).ok() != Some(documents.len()) {
             return Err(ImportError::MissingDocument);
         }
         let now: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')")
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
         let observed_at = chrono::DateTime::parse_from_rfc3339(&now)
             .map_err(|_| StoreError::InvalidObservation)?
@@ -316,7 +338,7 @@ impl Store {
             let kind = incoming.kind();
             let id = incoming.id(&input.account.id)?;
             let row = sqlx::query("SELECT revision,payload FROM imported_records WHERE account_id=? AND kind=? AND id=?")
-                .bind(&binding.id).bind(kind).bind(&id).fetch_optional(&mut *tx).await?;
+                .bind(&binding.id).bind(kind).bind(&id).fetch_optional(&mut **tx).await?;
             let (value, facts_changed) = if let Some(row) = row {
                 let revision: String = row.try_get("revision")?;
                 let current: ImportRecord = serde_json::from_str(row.try_get("payload")?)?;
@@ -353,15 +375,15 @@ impl Store {
             let payload = serde_json::to_string(&value)?;
             sqlx::query("INSERT INTO imported_records(account_id,kind,id,bill_id,revision,payload) VALUES(?,?,?,?,?,?) ON CONFLICT(account_id,kind,id) DO UPDATE SET bill_id=excluded.bill_id,revision=excluded.revision,payload=excluded.payload")
                 .bind(&binding.id).bind(kind).bind(&id).bind(&bill_link).bind(&revision).bind(payload)
-                .execute(&mut *tx).await?;
+                .execute(&mut **tx).await?;
             sqlx::query("INSERT INTO imported_revisions(account_id,kind,id,revision,facts,sources) VALUES(?,?,?,?,?,?) ON CONFLICT(account_id,kind,id,revision) DO UPDATE SET sources=excluded.sources")
                     .bind(&binding.id).bind(kind).bind(&id).bind(&revision).bind(facts)
                     .bind(serde_json::to_string(value.sources())?)
-                    .execute(&mut *tx).await?;
+                    .execute(&mut **tx).await?;
             for source in value.sources() {
                 sqlx::query("INSERT INTO imported_evidence(deployment,digest,account_id,kind,id) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING")
                     .bind(deployment).bind(&source.sha256).bind(&binding.id).bind(kind).bind(&id)
-                    .execute(&mut *tx).await?;
+                    .execute(&mut **tx).await?;
             }
             if facts_changed {
                 if let Some(observation) =
@@ -375,7 +397,7 @@ impl Store {
                             .bind(row.id)
                             .bind(&row.sort_key)
                             .bind(&row.end_key)
-                            .fetch_one(&mut *tx)
+                            .fetch_one(&mut **tx)
                             .await?;
                         if overlap {
                             return Err(ImportError::Conflict);
@@ -390,7 +412,7 @@ impl Store {
                         .bind(&row.end_key)
                         .bind(&now)
                         .bind(row.payload)
-                        .execute(&mut *tx)
+                        .execute(&mut **tx)
                         .await?;
                     let capability = match observation {
                         Observation::Bill(_) => Capability::Bills,
@@ -408,14 +430,14 @@ impl Store {
                     )
                     .bind(&binding.id)
                     .bind(&id)
-                    .execute(&mut *tx)
+                    .execute(&mut **tx)
                     .await?;
                 }
             }
         }
         for capability in capabilities {
             Self::write_coverage(
-                &mut tx,
+                tx,
                 &Coverage {
                     account_id: binding.id.clone(),
                     capability,
@@ -428,20 +450,19 @@ impl Store {
             )
             .await?;
         }
-        Self::restore_unknown_usage(&mut tx, &binding, &input.records, &input.account.id).await?;
+        Self::restore_unknown_usage(tx, &binding, &input.records, &input.account.id).await?;
         sqlx::query("INSERT INTO import_receipts(origin_id,digest) VALUES(?,?)")
             .bind(&input.account.id)
             .bind(&receipt_digest)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         if receipt.inserted + receipt.enriched + receipt.evidence_added + receipt.corrected > 0 {
             sqlx::query("UPDATE accounts SET imported_at=? WHERE id=?")
                 .bind(&now)
                 .bind(&binding.id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
         }
-        tx.commit().await?;
         Ok(receipt)
     }
 
