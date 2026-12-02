@@ -3,6 +3,7 @@ mod bill_purge;
 pub(crate) mod connections;
 mod consolidation;
 mod imports;
+mod mail_review;
 use crate::{
     config::{AccountBinding, Config},
     models::*,

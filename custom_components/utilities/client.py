@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, ClientTimeout
 
-from .const import MAX_RESPONSE_BYTES, REQUEST_TIMEOUT_SECONDS
+from .const import MAX_MAIL_DOCUMENT_BYTES, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT_SECONDS
 
 
 class InvalidBackendURL(ValueError):
@@ -90,17 +90,28 @@ class UtilitiesClient:
             allow_redirects=False,
             timeout=ClientTimeout(total=REQUEST_TIMEOUT_SECONDS),
         ) as response:
+            limit = (
+                MAX_MAIL_DOCUMENT_BYTES
+                if method == "GET"
+                and path.startswith("/v1/mail-bills/")
+                and path.endswith("/document")
+                else MAX_RESPONSE_BYTES
+            )
             payload = bytearray()
             async for chunk in response.content.iter_chunked(16 * 1024):
                 payload.extend(chunk)
-                if len(payload) > MAX_RESPONSE_BYTES:
+                if len(payload) > limit:
                     raise ResponseTooLarge
             return BackendResponse(
                 response.status,
                 bytes(payload),
                 {
-                    "Content-Type": response.headers.get(
-                        "Content-Type", "application/json"
+                    header: response.headers[header]
+                    for header in (
+                        "Content-Type",
+                        "Content-Disposition",
+                        "X-Content-Type-Options",
                     )
+                    if header in response.headers
                 },
             )

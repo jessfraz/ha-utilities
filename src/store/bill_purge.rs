@@ -34,7 +34,8 @@ const DELETE_RECORDS: &str = "DELETE FROM imported_records WHERE account_id=?
     AND (kind,id) IN (SELECT kind,record_id FROM import_bill_removed_records WHERE origin_id=? AND bill_id=?)";
 const DELETE_DOCUMENTS: &str = "DELETE FROM import_documents AS d WHERE deployment=?
     AND digest IN (SELECT value FROM json_each(?))
-    AND NOT EXISTS(SELECT 1 FROM imported_evidence e WHERE e.deployment=d.deployment AND e.digest=d.digest)";
+    AND NOT EXISTS(SELECT 1 FROM imported_evidence e WHERE e.deployment=d.deployment AND e.digest=d.digest)
+    AND NOT EXISTS(SELECT 1 FROM mail_bill_reviews m WHERE m.deployment=d.deployment AND m.document_digest=d.digest)";
 const REMOVED_INPUT: &str = "SELECT EXISTS(SELECT 1 FROM json_each(?) candidate
     JOIN import_bill_removed_records removed ON removed.origin_id=? AND removed.record_id=candidate.value)";
 const OTHER_SERVICE_ORIGIN: &str = "SELECT EXISTS(SELECT 1 FROM import_origins o JOIN json_each(o.binding,'$.services') service

@@ -1,0 +1,398 @@
+mod support;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use chrono::NaiveDate;
+use ha_utilities::{
+    imports::{
+        BillInput, BillReference, BillScope, BillTotals, ImportAccount, ImportProvider,
+        ImportRecord, ImportRequest, PaymentInput, PaymentStatus, Period, SourceRef, SourceRole,
+        digest,
+    },
+    mail_review::{
+        MailIntakeResult, MailReview, MailReviewDecision, MailReviewPage, MailSource,
+        MailSubmission, ReviewReason, ReviewStatus,
+    },
+    models::{Service, ServiceKind},
+};
+use reqwest::{Client, RequestBuilder, StatusCode};
+use support::{App, TOKEN};
+use uuid::Uuid;
+
+const ORIGIN: &str = "fictional-cable";
+const SCAN: &str = "%PDF-1.4 original fictional paper invoice";
+const PRINTED_ACCOUNT: &str = "00098-1003";
+
+fn date(input: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(input, "%Y-%m-%d").unwrap()
+}
+
+fn request(app: &App, path: &str) -> RequestBuilder {
+    Client::new()
+        .get(format!("{}/v1/{path}", app.url))
+        .bearer_auth(TOKEN)
+}
+
+fn post(app: &App, path: &str) -> RequestBuilder {
+    Client::new()
+        .post(format!("{}/v1/{path}", app.url))
+        .bearer_auth(TOKEN)
+}
+
+fn account() -> ImportAccount {
+    ImportAccount {
+        id: ORIGIN.to_owned(),
+        provider: ImportProvider::Spectrum,
+        start_on: date("2025-01-01"),
+        provider_account_sha256: Some(digest(b"fictional opaque collector identity")),
+        services: vec![Service {
+            id: "fictional-internet".to_owned(),
+            kind: ServiceKind::Internet,
+        }],
+    }
+}
+
+async fn digital(
+    app: &App,
+    bill: BillInput,
+    document: &[u8],
+    has_receipt: bool,
+) -> reqwest::Response {
+    let sha256 = digest(document);
+    Client::new()
+        .put(format!("{}/v1/documents/{sha256}", app.url))
+        .bearer_auth(TOKEN)
+        .header("content-type", "application/octet-stream")
+        .body(document.to_vec())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let mut bill = bill;
+    bill.sources = vec![SourceRef {
+        sha256,
+        role: SourceRole::Invoice,
+        pages: vec![],
+    }];
+    let payment = has_receipt.then(|| {
+        ImportRecord::Payment(PaymentInput {
+            reference: "fixture-card-receipt".to_owned(),
+            bill: Some(bill.reference.clone()),
+            paid_on: bill.issued_on,
+            amount_minor: bill.totals.amount_due_minor.unwrap(),
+            status: PaymentStatus::Confirmed,
+            sources: vec![SourceRef {
+                role: SourceRole::PaymentConfirmation,
+                ..bill.sources[0].clone()
+            }],
+            replaces_revision: None,
+        })
+    });
+    let mut records = vec![ImportRecord::Bill(bill)];
+    records.extend(payment);
+    let payload = ImportRequest {
+        account: account(),
+        currency: "USD".to_owned(),
+        records,
+    };
+
+    post(app, "imports").json(&payload).send().await.unwrap()
+}
+
+fn bill(month: u32, amount: i64, reference: BillReference) -> BillInput {
+    let day = |month| NaiveDate::from_ymd_opt(2026, month, 10).unwrap();
+    BillInput {
+        reference,
+        scope: BillScope::Account,
+        issued_on: day(month),
+        due_on: Some(day(month + 1)),
+        period: Some(Period {
+            start: day(month),
+            end_exclusive: day(month + 1),
+        }),
+        totals: BillTotals {
+            amount_due_minor: Some(amount),
+            ..BillTotals::default()
+        },
+        services: vec![],
+        charges: vec![],
+        sources: vec![],
+        replaces_revision: None,
+    }
+}
+
+fn paper(instance: Uuid, id: &str, month: u32, amount: &str) -> MailSubmission {
+    let period_end = NaiveDate::from_ymd_opt(2026, month + 1, 9).unwrap();
+    MailSubmission {
+        source: MailSource {
+            instance_id: instance,
+            item_id: id.to_owned(),
+            revision: 3,
+        },
+        pages: vec![format!(
+            "Spectrum\nAccount Number: {PRINTED_ACCOUNT}\nStatement Date: 2026-{month:02}-10\nDue Date: 2026-{:02}-10\nBilling Period: 2026-{month:02}-10 to {period_end}\nTotal Amount Due: ${amount}",
+            month + 1
+        )],
+        pdf: STANDARD.encode(format!("{SCAN} {id}")),
+        manual: false,
+    }
+}
+
+async fn intake(app: &App, source: &MailSubmission) -> MailIntakeResult {
+    post(app, "mail-bills/intake")
+        .json(source)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn review(app: &App, id: &str) -> MailReview {
+    request(app, &format!("mail-bills/reviews/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn first_scan_waits_for_exact_match_then_deduplicates_in_either_arrival_order() {
+    let app = App::start().await;
+    let month_one = bill(
+        5,
+        5_000,
+        BillReference::InvoiceNumber("123456789".to_owned()),
+    );
+    digital(&app, month_one, b"original electronic statement", false)
+        .await
+        .error_for_status()
+        .unwrap();
+    let first = paper(Uuid::now_v7(), "first", 5, "50.00");
+    let result = intake(&app, &first).await;
+    assert_eq!(result.status, ReviewStatus::Pending);
+    let first_id = result.review_id.unwrap();
+    let first_review = review(&app, &first_id).await;
+    assert_eq!(first_review.reason, Some(ReviewReason::UnmatchedAccount));
+    assert_eq!(
+        request(&app, &format!("mail-bills/reviews/{first_id}/document"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap()
+            .as_ref(),
+        format!("{SCAN} first").as_bytes()
+    );
+    let decision = MailReviewDecision::Import {
+        origin_id: ORIGIN.to_owned(),
+        printed_account: "000981003".to_owned(),
+        draft: first_review.draft,
+        remember_account: true,
+    };
+    let saved: MailReview = post(&app, &format!("mail-bills/reviews/{first_id}/review"))
+        .json(&decision)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved.status, ReviewStatus::Duplicate);
+    let bill_id = saved.bill_id.unwrap();
+    assert_eq!(
+        app.store
+            .bill_details("demo", &bill_id)
+            .await
+            .unwrap()
+            .bill
+            .record
+            .sources()
+            .len(),
+        2
+    );
+    assert_eq!(intake(&app, &first).await.status, ReviewStatus::Duplicate);
+
+    let mut second = paper(first.source.instance_id, "second", 6, "60.00");
+    second.manual = true;
+    assert_eq!(intake(&app, &second).await.status, ReviewStatus::Pending);
+    let third = paper(first.source.instance_id, "third", 7, "70.00");
+    let (a, b) = tokio::join!(intake(&app, &third), intake(&app, &third));
+    assert_eq!(a.review_id, b.review_id);
+    assert_eq!(a.status, ReviewStatus::Imported);
+    assert_eq!(b.status, ReviewStatus::Imported);
+    let third_id = review(&app, a.review_id.as_deref().unwrap())
+        .await
+        .bill_id
+        .unwrap();
+    let digital_again = bill(
+        7,
+        7_000,
+        BillReference::InvoiceNumber("987654321".to_owned()),
+    );
+    assert!(
+        app.store
+            .bill_details("demo", &third_id)
+            .await
+            .unwrap()
+            .related
+            .is_empty()
+    );
+    for _ in 0..2 {
+        digital(
+            &app,
+            digital_again.clone(),
+            b"independently formatted electronic statement and receipt",
+            true,
+        )
+        .await
+        .error_for_status()
+        .unwrap();
+    }
+    let retained = app.store.bill_details("demo", &third_id).await.unwrap();
+    assert_eq!(retained.bill.record.sources().len(), 2);
+    assert_eq!(retained.related.len(), 1);
+    assert!(matches!(
+        &retained.related[0].record,
+        ImportRecord::Payment(payment) if payment.bill == Some(BillReference::StatementCycle("2026-07".to_owned()))
+    ));
+    let changed = paper(first.source.instance_id, "third", 7, "77.00");
+    assert_eq!(
+        post(&app, "mail-bills/intake")
+            .json(&changed)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM imported_records WHERE account_id=?")
+        .bind(ORIGIN)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
+    let conflict = paper(first.source.instance_id, "different-amount", 7, "99.00");
+    let conflict = intake(&app, &conflict).await;
+    assert_eq!(conflict.status, ReviewStatus::Pending);
+    assert_eq!(
+        review(&app, conflict.review_id.as_deref().unwrap())
+            .await
+            .reason,
+        Some(ReviewReason::SourceConflict)
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn provider_policies_and_unrelated_mail_preserve_ledger_and_source_scope() {
+    let app = App::start().await;
+    let instance = Uuid::now_v7();
+    let mut other = paper(instance, "news", 5, "20.00");
+    other.pages = vec!["Neighborhood news and announcements".to_owned()];
+    let result = intake(&app, &other).await;
+    assert_eq!(result.status, ReviewStatus::NotBill);
+    assert!(result.review_id.is_none());
+    let doc_count: i64 = sqlx::query_scalar("SELECT count(*) FROM import_documents")
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(doc_count, 0);
+
+    let mut no_ocr = paper(instance, "pdf-only", 5, "20.00");
+    no_ocr.manual = true;
+    no_ocr.pages.clear();
+    let pending = intake(&app, &no_ocr).await;
+    assert_eq!(pending.status, ReviewStatus::Pending);
+    let pending_id = pending.review_id.unwrap();
+    let draft = review(&app, &pending_id).await;
+    assert_eq!(draft.reason, Some(ReviewReason::UnreadableOrAmbiguous));
+    assert!(draft.draft.issuer.is_none());
+    assert_eq!(
+        app.store
+            .mail_bill_document("demo", &pending_id)
+            .await
+            .unwrap(),
+        format!("{SCAN} pdf-only").as_bytes()
+    );
+    post(&app, &format!("mail-bills/reviews/{pending_id}/review"))
+        .json(&MailReviewDecision::Archive)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let mut sce = paper(instance, "sce", 5, "20.00");
+    sce.pages[0] = sce.pages[0].replace("Spectrum", "Southern California Edison");
+    let result = intake(&app, &sce).await;
+    let sce_id = result.review_id.unwrap();
+    assert_eq!(result.status, ReviewStatus::Pending);
+    assert_eq!(
+        review(&app, &sce_id).await.reason,
+        Some(ReviewReason::BayouAuthoritative)
+    );
+    assert!(
+        app.store
+            .mail_bill_document("different-deployment", &sce_id)
+            .await
+            .is_err()
+    );
+    let mut wm = paper(instance, "waste", 5, "20.00");
+    wm.pages[0] = wm.pages[0].replace("Spectrum", "Waste Management");
+    assert_eq!(intake(&app, &wm).await.status, ReviewStatus::Archived);
+    let queue: MailReviewPage = request(&app, "mail-bills")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(queue.items.len(), 1);
+    assert_eq!(queue.items[0].id, sce_id);
+    let archives: MailReviewPage = request(&app, "mail-bills?status=archived")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(archives.items.len(), 2);
+    assert!(
+        archives
+            .items
+            .iter()
+            .any(|entry| entry.source.item_id == "waste")
+    );
+    let response = Client::new()
+        .get(format!(
+            "{}/v1/mail-bills/reviews/{sce_id}/document",
+            app.url
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let records: i64 = sqlx::query_scalar("SELECT count(*) FROM imported_records")
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(records, 0);
+    app.close().await;
+}

@@ -3,6 +3,7 @@ pub mod client;
 pub mod config;
 pub mod connect;
 pub mod imports;
+pub mod mail_review;
 pub mod models;
 pub mod store;
 pub mod supervisor;

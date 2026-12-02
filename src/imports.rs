@@ -190,7 +190,7 @@ pub enum BillReference {
 }
 
 impl BillReference {
-    fn value(&self) -> &str {
+    pub(crate) fn value(&self) -> &str {
         match self {
             Self::InvoiceNumber(value)
             | Self::StatementNumber(value)

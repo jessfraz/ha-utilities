@@ -6,6 +6,7 @@ import os
 from datetime import datetime, time, timedelta
 from hashlib import sha256
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from aiohttp import ClientSession
@@ -21,6 +22,10 @@ from pytest_homeassistant.typing import ClientSessionGenerator, WebSocketGenerat
 
 from custom_components.utilities import UtilitiesConfigEntry
 from custom_components.utilities.const import CONF_BACKEND_URL, CONF_TOKEN, DOMAIN
+from custom_components.utilities.mail_review import (
+    async_route_automatic_mail_scan,
+    is_automatic_mail_candidate,
+)
 from custom_components.utilities.models import page, record, text
 from custom_components.utilities.usage_spike import (
     CONF_WATER_ALERT_GALLONS,
@@ -606,3 +611,62 @@ async def test_actual_cli_missing_ha_environment_never_falls_back_to_native(
         assert error["status"] is None
         assert hass_user_token.encode() not in stderr
         assert web_backend.token.encode() not in stderr
+
+
+async def test_paper_bill_handoff_retains_original_for_admin_review(
+    hass: HomeAssistant,
+    web_backend: WebBackend,
+    hass_client: ClientSessionGenerator,
+    hass_user_token: str,
+) -> None:
+    await connect_backend(hass, web_backend)
+    source = str(UUID("12345678-1111-4444-9999-123456789abc"))
+    pdf = b"%PDF-1.4 original example water bill"
+    text_pages = (
+        "Las Virgenes Municipal Water District\n"
+        "Account Number: 00000-00042\n"
+        "Invoice Number: FAKE-123\nInvoice Date: 2026-10-01\n"
+        "Amount Due: $50.00",
+    )
+    assert is_automatic_mail_candidate(
+        "Example Issuer", "A water utility bill has a payment due."
+    )
+    assert not is_automatic_mail_candidate("Example Sender", "A household note")
+    for _ in range(2):
+        assert (
+            await async_route_automatic_mail_scan(
+                hass, source, "fictional-water", 3, text_pages, pdf
+            )
+            == "pending"
+        )
+    prefix = "/api/utilities/v1/mail-bills"
+    admin = await hass_client()
+    reader = await hass_client(hass_user_token)
+    assert (await reader.get(prefix)).status == 403
+    queue_response = await admin.get(prefix)
+    assert queue_response.status == 200
+    rows = record(await queue_response.json())["items"]
+    assert isinstance(rows, list) and len(rows) == 1
+    review = record(rows[0])
+    assert review["status"] == "pending"
+    assert review["source"] == {
+        "instance_id": source,
+        "item_id": "fictional-water",
+        "revision": 3,
+    }
+    assert str(42).zfill(10) not in json.dumps(review)
+    review_path = f"{prefix}/reviews/{text(review['id'])}"
+    assert (await reader.get(f"{review_path}/document")).status == 403
+    retained = await admin.get(f"{review_path}/document")
+    assert retained.status == 200
+    assert retained.headers["Content-Type"] == "application/pdf"
+    assert await retained.read() == pdf
+    assert (await admin.post(f"{prefix}/intake", json={})).status == 404
+    assert (
+        await admin.post(f"{prefix}/scan", json={"instance_id": source})
+    ).status == 400
+    filed = await admin.post(f"{review_path}/review", json={"action": "archive"})
+    assert filed.status == 200
+    assert record(await filed.json())["status"] == "archived"
+    assert record(await (await admin.get(prefix)).json())["items"] == []
+    assert await (await admin.get(f"{review_path}/document")).read() == pdf

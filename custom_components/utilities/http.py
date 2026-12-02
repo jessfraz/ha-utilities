@@ -23,6 +23,7 @@ from .coordinator import UtilitiesCoordinator
 from .models import record, text
 
 _ID = r"(?!\.{1,2}$)[A-Za-z0-9_.:-]{1,200}"
+_DIGEST = r"[0-9a-f]{64}"
 _RECORD_ID = r"(?!\.{1,2}$)[A-Za-z0-9_.:-]{1,500}"
 _CONNECTION_ID = (
     r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -45,6 +46,13 @@ _ROUTES = (
     ),
     (re.compile(rf"bills/{_RECORD_ID}|sync/{_ID}"), {"GET"}, set()),
     (re.compile("sync"), {"GET", "POST"}, set()),
+    (re.compile("mail-bills"), {"GET"}, {"page", "status"}),
+    (
+        re.compile(rf"mail-bills/(?:origins|reviews/{_DIGEST}(?:/document)?)"),
+        {"GET"},
+        set(),
+    ),
+    (re.compile(rf"mail-bills/(?:scan|reviews/{_DIGEST}/review)"), {"POST"}, set()),
     (re.compile("imports"), {"POST"}, set()),
     (re.compile("imports/consolidate"), {"POST"}, set()),
     (re.compile(rf"imports/bills/{_RECORD_ID}/purge"), {"POST"}, set()),
@@ -137,7 +145,7 @@ class UtilitiesView(HomeAssistantView):
         user_id = request["hass_user"].id
         admin = (
             request.method != "GET"
-            or path.startswith("connections")
+            or path.startswith(("connections", "mail-bills"))
             or path == "providers/bayou/utilities"
         )
         if not await authorized(self._hass, entry, coordinator, user_id, admin=admin):
@@ -165,7 +173,22 @@ class UtilitiesView(HomeAssistantView):
                 raise web.HTTPRequestEntityTooLarge(
                     max_size=max_bytes, actual_size=len(payload)
                 )
-        if request.method == "POST" and not import_request:
+        if path == "mail-bills/scan":
+            from .mail_review import async_route_mail_scan, source
+
+            try:
+                scope = source(json.loads(payload))
+            except ValueError, RecursionError:
+                raise web.HTTPBadRequest(reason="Invalid Mail reference") from None
+            result, review_id = await async_route_mail_scan(
+                self._hass, request["hass_user"], *scope
+            )
+            return web.json_response(
+                {"status": result, "review_id": review_id},
+                headers={"Cache-Control": "no-store"},
+            )
+        mail_decision = path.startswith("mail-bills/") and path.endswith("/review")
+        if request.method == "POST" and not (import_request or mail_decision):
             try:
                 values = json.loads(payload)
                 if path.startswith("connections"):

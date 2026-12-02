@@ -1,5 +1,8 @@
 """Home Assistant entities and authenticated access to the Utilities read model."""
 
+from pathlib import Path
+
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
@@ -7,6 +10,7 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.setup import async_when_setup
 
 from ._app_kit.repairs import VersionRepairs, async_check_startup_version
 from .client import UtilitiesClient
@@ -23,7 +27,25 @@ type UtilitiesConfigEntry = ConfigEntry[UtilitiesCoordinator]
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register once; each request resolves the current loaded entry."""
     hass.http.register_view(UtilitiesView(hass))
+    async_when_setup(hass, "frontend", async_setup_mail_panel)
     return True
+
+
+async def async_setup_mail_panel(hass: HomeAssistant, _domain: str) -> None:
+    """Mount the review page under an admin-only native Home Assistant panel."""
+    from homeassistant.components.panel_custom import async_register_panel
+
+    assets = "/utilities-review-assets"
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(assets, str(Path(__file__).with_name("frontend")), False)]
+    )
+    await async_register_panel(
+        hass,
+        "utilities-mail-review",
+        "utilities-mail-review",
+        module_url=f"{assets}/mail-review.js",
+        require_admin=True,
+    )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: UtilitiesConfigEntry) -> bool:
