@@ -84,7 +84,7 @@ async def test_every_tab_and_unconfigured_connection_settings(
                 ("Usage", "usage"),
                 ("Settings", "settings"),
             ):
-                await page.get_by_role("button", name=title, exact=True).click()
+                await page.get_by_role("link", name=title, exact=True).click()
                 await expect(page.locator("#content")).to_have_attribute(
                     "aria-busy", "false"
                 )

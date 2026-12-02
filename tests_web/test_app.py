@@ -1073,7 +1073,7 @@ async def test_mobile_dark_keyboard_and_empty_state_layout(
             page.on("pageerror", lambda error: errors.append(str(error)))
             await open_app(page, web_backend)
             for name in ["Overview", "Bills", "Trash collections", "Usage", "Settings"]:
-                await page.get_by_role("button", name=name, exact=True).click()
+                await page.get_by_role("link", name=name, exact=True).click()
                 await expect(
                     page.get_by_role("heading", name=name, exact=True)
                 ).to_be_visible()
@@ -1084,7 +1084,7 @@ async def test_mobile_dark_keyboard_and_empty_state_layout(
                     "document.documentElement.scrollWidth > innerWidth"
                 ), f"{name} overflows the viewport"
                 for control in await page.locator(
-                    "button:visible, input:visible, select:visible"
+                    "button:visible, nav a:visible, input:visible, select:visible"
                 ).all():
                     box = await control.bounding_box()
                     assert (
@@ -1128,7 +1128,7 @@ async def test_mobile_meter_and_collection_cells_are_visible(
     page = utility_page
     await open_app(page, web_backend)
     await page.set_viewport_size({"width": 390, "height": 844})
-    await page.get_by_role("button", name=view, exact=True).click()
+    await page.get_by_role("link", name=view, exact=True).click()
     row = page.locator(".data-table tbody tr").first
     await expect(row).to_be_visible()
     await row.scroll_into_view_if_needed()
