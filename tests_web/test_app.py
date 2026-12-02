@@ -29,7 +29,7 @@ async def open_app(page: Page, backend: WebBackend) -> None:
 
 
 async def open_connection_settings(page: Page, company: str) -> Locator:
-    await page.get_by_role("button", name="Settings", exact=True).click()
+    await page.get_by_role("link", name="Settings", exact=True).click()
     card = page.locator(".account-grid article").filter(
         has=page.get_by_role("heading", name=company, exact=True)
     )
@@ -107,7 +107,7 @@ async def test_settings_show_sources_categories_and_collapsed_diagnostics(
                     "button", name=re.compile(r"^View Waste Management bill issued")
                 ).first
             ).to_be_visible()
-    await page.get_by_role("button", name="Settings", exact=True).click()
+    await page.get_by_role("link", name="Settings", exact=True).click()
     await expect(
         page.get_by_role("heading", name="Utility accounts", exact=True)
     ).to_be_visible()
@@ -180,7 +180,7 @@ async def test_settings_show_sources_categories_and_collapsed_diagnostics(
     await expect(page.get_by_role("heading", name="Data coverage")).to_be_hidden()
     await page.set_viewport_size({"width": 390, "height": 844})
     await assert_horizontal_visibility(
-        page, page.get_by_role("button", name="Settings", exact=True)
+        page, page.get_by_role("link", name="Settings", exact=True)
     )
     await expect(page.locator("#freshness-badge .badge")).to_have_text(
         [
@@ -238,11 +238,11 @@ async def test_electricity_account_has_no_trash_tab_or_collection_requests(
     await expect(
         page.get_by_role("heading", name="Overview", exact=True)
     ).to_be_visible()
-    await page.get_by_role("button", name="Usage", exact=True).click()
+    await page.get_by_role("link", name="Usage", exact=True).click()
     await expect(
         page.get_by_label("Account", exact=True).locator("option")
     ).to_have_count(2)
-    await expect(page.get_by_role("button", name="Bills", exact=True)).to_be_visible()
+    await expect(page.get_by_role("link", name="Bills", exact=True)).to_be_visible()
     assert not any("/v1/collections" in url for url in requests)
 
 
@@ -341,7 +341,7 @@ async def test_relative_assets_and_api_requests_work_behind_a_real_proxy_prefix(
                 await expect(
                     page.get_by_role("region", name="Saved utility data")
                 ).to_be_visible()
-                await page.get_by_role("button", name="Bills", exact=True).click()
+                await page.get_by_role("link", name="Bills", exact=True).click()
                 await expect(page.locator(".data-table tbody tr")).to_have_count(25)
                 assert all(
                     urlsplit(request.url).path.startswith("/example-prefix/")
@@ -362,7 +362,7 @@ async def test_bills_page_filter_and_honest_read_only_detail(
     requests: list[Request] = []
     page.on("request", lambda request: requests.append(request))
     await open_app(page, web_backend)
-    await page.get_by_role("button", name="Bills", exact=True).click()
+    await page.get_by_role("link", name="Bills", exact=True).click()
     await expect(page.locator(".data-table tbody tr")).to_have_count(25)
     account_badges = page.locator(".data-table .account-badge")
     energy_badges = account_badges.filter(has_text=re.compile("^Bayou$"))
@@ -451,6 +451,42 @@ async def test_bills_page_filter_and_honest_read_only_detail(
     assert not [request for request in requests if request.method != "GET"]
 
 
+async def test_saved_bill_and_settings_reopen_from_standalone_history(
+    utility_page: Page, web_backend: WebBackend
+) -> None:
+    page = utility_page
+    writes: list[Request] = []
+    page.on(
+        "request",
+        lambda request: writes.append(request) if request.method != "GET" else None,
+    )
+    await open_app(page, web_backend)
+    await page.get_by_role("link", name="Settings", exact=True).click()
+    await expect(page).to_have_url(re.compile(r"#settings$"))
+    await page.get_by_role("link", name="Bills", exact=True).click()
+    await page.locator(".data-table tbody tr").first.get_by_role("button").click()
+    dialog = page.get_by_role("dialog", name="Bill details")
+    await expect(dialog).to_be_visible()
+    await expect(page).to_have_url(re.compile(r"#bills/bill/[A-Za-z0-9_%.-]+$"))
+    bookmark = page.url
+    await page.reload()
+    await expect(dialog).to_be_visible()
+    await expect(page).to_have_url(bookmark)
+    await page.go_back()
+    await expect(dialog).to_be_hidden()
+    await page.go_back()
+    await expect(
+        page.get_by_role("link", name="Settings", exact=True)
+    ).to_have_attribute("aria-current", "page")
+    await page.go_forward()
+    await page.go_forward()
+    await expect(dialog).to_be_visible()
+    await page.keyboard.press("Escape")
+    await expect(dialog).to_be_hidden()
+    await expect(page).to_have_url(re.compile(r"#bills$"))
+    assert not writes
+
+
 @pytest.mark.parametrize("web_backend", ["vendor_prefix"], indirect=True)
 async def test_imported_vendor_bills_include_construction_across_pages(
     utility_page: Page, web_backend: WebBackend
@@ -528,7 +564,7 @@ async def test_imported_vendor_bills_include_construction_across_pages(
     await expect(
         page.get_by_role("heading", name="Imported vendors", exact=True)
     ).to_have_count(0)
-    await page.get_by_role("button", name="Bills", exact=True).click()
+    await page.get_by_role("link", name="Bills", exact=True).click()
     filters = page.get_by_role("form", name="Filter bills")
     await filters.get_by_label("Account or vendor").select_option(
         "import_provider/spectrum"
@@ -599,7 +635,7 @@ async def test_imported_vendor_bills_include_construction_across_pages(
     await expect(rows.last).to_contain_text("Bayou")
     await expect(rows.get_by_text("Spectrum", exact=True)).to_have_count(0)
 
-    await page.get_by_role("button", name="Settings", exact=True).click()
+    await page.get_by_role("link", name="Settings", exact=True).click()
     await expect(
         page.get_by_role("heading", name="Utility accounts", exact=True)
     ).to_be_visible()
@@ -708,7 +744,7 @@ async def test_usage_includes_billed_water_periods_and_source_documents(
     await expect(
         page.get_by_role("region", name="Account freshness")
     ).not_to_contain_text("LVMWD")
-    await page.get_by_role("button", name="Usage", exact=True).click()
+    await page.get_by_role("link", name="Usage", exact=True).click()
     billed = page.get_by_role("region", name="Billed usage", exact=True)
     rows = billed.get_by_role("table").locator("tbody tr")
     await expect(rows).to_have_count(10)
@@ -911,7 +947,7 @@ async def test_collections_and_usage_filters_keep_units_and_report_exceptions(
 ) -> None:
     page = utility_page
     await open_app(page, web_backend)
-    await page.get_by_role("button", name="Trash collections", exact=True).click()
+    await page.get_by_role("link", name="Trash collections", exact=True).click()
     await expect(page.locator(".data-table tbody tr").first).to_be_visible()
     await page.get_by_label("Service", exact=True).select_option("demo-waste")
     await page.get_by_label("From", exact=True).fill(
@@ -926,7 +962,7 @@ async def test_collections_and_usage_filters_keep_units_and_report_exceptions(
     await expect(
         page.locator(".exception-text").filter(has_text="None reported")
     ).not_to_have_count(await page.locator(".exception-text").count())
-    await page.get_by_role("button", name="Usage", exact=True).click()
+    await page.get_by_role("link", name="Usage", exact=True).click()
     await page.get_by_label("Service", exact=True).select_option("demo-electric")
     await page.get_by_role("button", name="Apply filters", exact=True).click()
     await expect(page.locator(".data-table tbody tr")).to_have_count(25)
@@ -982,7 +1018,7 @@ async def test_unconfigured_connection_sync_sends_no_requests(
     requests: list[Request] = []
     page.on("request", lambda request: requests.append(request))
     await open_app(page, web_backend)
-    await page.get_by_role("button", name="Settings", exact=True).click()
+    await page.get_by_role("link", name="Settings", exact=True).click()
     await expect(page.get_by_role("heading", name="Sync provider data")).to_have_count(
         0
     )

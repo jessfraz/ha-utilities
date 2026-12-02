@@ -1,4 +1,4 @@
-import { dismissOnBackdrop, mountAppShell, setNotice } from './shell.js';
+import { createAppNavigation, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, setNotice } from './shell.js';
 import { createConnections } from './connections.js';
 
 const byId = (id) => document.getElementById(id);
@@ -72,7 +72,9 @@ const reasonLabels = {
   fictional_demo: 'Fictional example data. No utility provider is connected.',
 };
 
-let view = readView();
+let view = 'overview';
+let activeRoute = { view };
+let detailOpener = null;
 let accounts = [];
 let providers = [];
 let connections = [];
@@ -196,13 +198,72 @@ function defaultSyncDates() {
 function badge(value, text = label(value)) {
   return node('span', text, `badge${['complete', 'completed'].includes(value) ? ' good' : ['partial', 'unavailable', 'exception', 'failed', 'interrupted'].includes(value) ? ' attention' : ''}`);
 }
-function readView() {
-  const requested = location.hash.slice(1);
-  return Object.hasOwn(views, requested) ? requested : 'overview';
+const routeBillId = /^[A-Za-z0-9_:.-]{1,512}$/;
+const home = { view: 'overview' };
+const navigation = createAppNavigation({
+  scope: 'utilities',
+  parse: (path) => {
+    if (path === '/') return home;
+    const [next, dialog, id, section, ...extra] = path.slice(1).split('/');
+    if (!Object.hasOwn(views, next) || extra.length) return null;
+    if (!dialog && !id && !section) return { view: next };
+    if (dialog === 'bill' && id && (!section || section === 'documents')) {
+      try {
+        const bill = decodeURIComponent(id);
+        if (routeBillId.test(bill)) return { view: next, id: bill, documents: section === 'documents' };
+      } catch { return null; }
+    }
+    return null;
+  },
+  format: (route) => `/${route.view}${route.id ? `/bill/${encodeURIComponent(route.id)}${route.documents ? '/documents' : ''}` : ''}`,
+  fallback: (path) => {
+    const next = path.split('/')[1];
+    return Object.hasOwn(views, next) ? { view: next } : home;
+  },
+  readLocal: (url) => `/${url.hash.slice(1).replace(/^\//, '')}`,
+  writeLocal: (path, base) => new URL(`#${path.slice(1)}`, base),
+  render: renderRoute,
+  onHostChange: updateRouteLinks,
+});
+
+function updateRouteLinks() {
+  for (const link of document.querySelectorAll('[data-view]'))
+    link.href = navigation.url({ view: link.dataset.view });
+  document.querySelector('.wordmark').href = navigation.url(home);
 }
+
+async function renderRoute(route, opener) {
+  const previous = activeRoute;
+  activeRoute = route;
+  const changed = route.view !== view;
+  view = route.view;
+  if (ready && view === 'collections' && !accountsFor('collections').length)
+    return navigation.go(home, { replace: true });
+  const closing = detail.open && !route.id;
+  if (closing) {
+    detailController?.abort();
+    detail.close();
+  }
+  if (changed) await renderView();
+  if (activeRoute !== route || !ready) return;
+  signInAgain.href = `login#${view}`;
+  if (route.id) {
+    if (opener) detailOpener = opener;
+    if (previous.id !== route.id || previous.documents !== route.documents || !detail.open)
+      await showBill(route.id, { showDocuments: route.documents });
+  } else if (closing) {
+    (detailOpener?.isConnected && detailOpener.getClientRects().length ? detailOpener : byId('main')).focus();
+    detailOpener = null;
+  }
+}
+
 function navigate(next) {
-  if (next === view) return;
-  location.hash = next;
+  if (Object.hasOwn(views, next)) return navigation.go({ view: next });
+}
+
+function openBill(id, { showDocuments = false } = {}) {
+  if (!routeBillId.test(id)) return;
+  return navigation.go({ view, id, documents: showDocuments }, { opener: document.activeElement });
 }
 
 function accountSupports(account, capability) {
@@ -408,6 +469,7 @@ async function load() {
     updateFreshness();
     showNotice('');
     await renderView();
+    await navigation.restore();
     pollSync();
   } catch (error) {
     if (error.name !== 'AbortError' && ready && !(error instanceof ApiError && [401, 403].includes(error.status))) markConnectionLost();
@@ -502,10 +564,12 @@ async function renderView() {
   const hasCollections = accountsFor('collections').length > 0;
   trash.hidden = !hasCollections;
   if (ready && view === 'collections' && !hasCollections) {
-    view = 'overview';
-    history.replaceState(null, '', '#overview');
+    return navigation.go(home, { replace: true });
   }
-  for (const button of document.querySelectorAll('[data-view]')) button.setAttribute('aria-pressed', String(button.dataset.view === view));
+  for (const link of document.querySelectorAll('[data-view]')) {
+    if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
   byId('page-title').textContent = views[view][0];
   byId('page-description').textContent = views[view][1];
   document.title = `${views[view][0]} · Utilities`;
@@ -980,7 +1044,7 @@ function recordTable(type, items) {
   return wrapper;
 }
 
-async function openBill(id, { showDocuments = false } = {}) {
+async function showBill(id, { showDocuments = false } = {}) {
   detailController?.abort();
   detailController = new AbortController();
   const controller = detailController;
@@ -1017,8 +1081,8 @@ async function openBill(id, { showDocuments = false } = {}) {
     body.replaceChildren(heading, total, fields, node('p', `${balanceMeaning} It is not a live account balance or confirmation of settlement. Provider status describes the provider record, not whether a payment settled. No payment actions are available in Utilities.`, 'detail-note'));
   } catch (error) {
     if (error.name === 'AbortError') return;
-    if (error instanceof ApiError && error.status === 401) {
-      detail.close();
+    if (error instanceof ApiError && [401, 404, 410].includes(error.status)) {
+      await navigation.go({ view }, { replace: true });
       showError(error);
       return;
     }
@@ -1477,19 +1541,10 @@ function pollSync() {
 }
 
 document.addEventListener('visibilitychange', pollSync);
-for (const button of document.querySelectorAll('[data-view]')) button.addEventListener('click', () => navigate(button.dataset.view));
-window.addEventListener('hashchange', () => {
-  const requested = location.hash.slice(1);
-  if (requested && !Object.hasOwn(views, requested)) return;
-  const next = readView();
-  if (next === view) return;
-  const detailWasOpen = detail.open;
-  if (detailWasOpen) detail.close();
-  view = next;
-  signInAgain.href = `login#${view}`;
-  renderView();
-  // The old bill row is removed by navigation; keep focus in the new main view.
-  if (detailWasOpen) byId('main').focus();
+for (const link of document.querySelectorAll('[data-view], .wordmark')) link.addEventListener('click', (event) => {
+  if (!isPlainNavigationClick(event)) return;
+  event.preventDefault();
+  navigate(link.dataset.view ?? 'overview');
 });
 document.querySelector('.skip-link').addEventListener('click', (event) => {
   event.preventDefault();
@@ -1499,10 +1554,13 @@ document.querySelector('.skip-link').addEventListener('click', (event) => {
 });
 refresh.addEventListener('click', () => load());
 retry.addEventListener('click', () => load());
-byId('close-detail').addEventListener('click', () => detail.close());
-dismissOnBackdrop(detail, () => detail.close());
-detail.addEventListener('close', () => detailController?.abort());
+function closeBill() { return navigation.backTo({ view }); }
+byId('close-detail').addEventListener('click', closeBill);
+dismissOnBackdrop(detail, closeBill);
+detail.addEventListener('cancel', (event) => { event.preventDefault(); closeBill(); });
 window.addEventListener('pagehide', () => {
   clearTimeout(syncTimer); syncPollController?.abort(); viewController?.abort(); detailController?.abort(); loadController?.abort();
 });
+updateRouteLinks();
+navigation.start();
 load();
