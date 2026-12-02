@@ -198,7 +198,7 @@ function defaultSyncDates() {
 function badge(value, text = label(value)) {
   return node('span', text, `badge${['complete', 'completed'].includes(value) ? ' good' : ['partial', 'unavailable', 'exception', 'failed', 'interrupted'].includes(value) ? ' attention' : ''}`);
 }
-const routeBillId = /^[A-Za-z0-9_:.-]{1,512}$/;
+const routeBillId = /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,511}$/;
 const home = { view: 'overview' };
 const navigation = createAppNavigation({
   scope: 'utilities',
@@ -215,13 +215,13 @@ const navigation = createAppNavigation({
     }
     return null;
   },
-  format: (route) => `/${route.view}${route.id ? `/bill/${encodeURIComponent(route.id)}${route.documents ? '/documents' : ''}` : ''}`,
+  format: (route) => route.view === 'overview' && !route.id ? '/' : `/${route.view}${route.id ? `/bill/${encodeURIComponent(route.id)}${route.documents ? '/documents' : ''}` : ''}`,
   fallback: (path) => {
     const next = path.split('/')[1];
     return Object.hasOwn(views, next) ? { view: next } : home;
   },
   readLocal: (url) => `/${url.hash.slice(1).replace(/^\//, '')}`,
-  writeLocal: (path, base) => new URL(`#${path.slice(1)}`, base),
+  writeLocal: (path, base) => new URL(path === '/' ? './' : `#${path.slice(1)}`, base),
   render: renderRoute,
   onHostChange: updateRouteLinks,
 });

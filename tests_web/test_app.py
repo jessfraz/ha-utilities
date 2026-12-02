@@ -98,7 +98,7 @@ async def test_settings_show_sources_categories_and_collapsed_diagnostics(
     await open_app(page, web_backend)
     await expect(page.locator(".coverage-panel")).to_have_count(0)
     for view in ("Bills", "Usage"):
-        await page.get_by_role("button", name=view, exact=True).click()
+        await page.get_by_role("link", name=view, exact=True).click()
         await expect(page.locator("#content")).to_have_attribute("aria-busy", "false")
         await expect(page.locator(".coverage-panel")).to_have_count(0)
         if view == "Bills":
@@ -229,7 +229,7 @@ async def test_electricity_account_has_no_trash_tab_or_collection_requests(
     page.on("request", lambda request: requests.append(request.url))
     await open_app(page, web_backend)
     await expect(
-        page.get_by_role("button", name=re.compile(r"^(Trash )?[Cc]ollections$"))
+        page.get_by_role("link", name=re.compile(r"^(Trash )?[Cc]ollections$"))
     ).to_have_count(0)
     await expect(page.get_by_text("Saved trash collections", exact=True)).to_have_count(
         0
