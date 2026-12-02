@@ -912,7 +912,7 @@ source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.10#159cfea8f76c03a
 
 [[package]]
 name = "ha-utilities"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

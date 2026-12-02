@@ -159,7 +159,7 @@ class UtilitiesMailReview extends HTMLElement {
       const card = element('article');
       const choices = element('div');
       choices.className = 'actions';
-      choices.append(this.#originalAction(card, choices, `${mailPath}/pdf`, signal));
+      choices.append(this.#originalAction(card, choices, `${mailPath}/revisions/${item.revision}/pdf`, signal));
       const open = action('Add to review queue', async () => {
         open.disabled = true;
         try {
