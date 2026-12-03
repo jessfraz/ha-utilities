@@ -3,7 +3,7 @@
 import re
 
 from aiohttp import ClientSession, web
-from playwright.async_api import Page, async_playwright, expect
+from playwright.async_api import Page, expect
 from pytest_aiohttp.plugin import AiohttpServer
 
 from tests_web.conftest import WebBackend
@@ -85,7 +85,7 @@ async def test_expired_native_session_preserves_saved_bills_and_returns_to_the_v
 
 
 async def test_expired_ingress_session_points_back_to_home_assistant_not_native_login(
-    web_backend: WebBackend, aiohttp_server: AiohttpServer
+    utility_page: Page, web_backend: WebBackend, aiohttp_server: AiohttpServer
 ) -> None:
     authenticated = True
     async with ClientSession() as client:
@@ -119,32 +119,24 @@ async def test_expired_ingress_session_points_back_to_home_assistant_not_native_
         app = web.Application()
         app.router.add_route("*", "/example-ingress/{path:.*}", proxy)
         server = await aiohttp_server(app)
-        async with async_playwright() as playwright:
-            browser = await playwright.chromium.launch()
-            try:
-                page = await browser.new_page()
-                await page.goto(str(server.make_url("/example-ingress/")))
-                await expect(page.locator("#content")).to_have_attribute(
-                    "aria-busy", "false"
-                )
-                await expect(
-                    page.get_by_role("region", name="Saved utility data")
-                ).to_be_visible()
-                authenticated = False
-                await page.get_by_role(
-                    "button", name="Refresh local utility data"
-                ).click()
-                await expect(page.locator("#freshness-badge")).to_have_text(
-                    "Home Assistant session expired"
-                )
-                await expect(page.get_by_role("alert")).to_contain_text(
-                    "Reopen Utilities from Home Assistant"
-                )
-                await expect(
-                    page.get_by_role("link", name="Sign in again", exact=True)
-                ).to_be_hidden()
-            finally:
-                await browser.close()
+        page = utility_page
+        await page.context.clear_cookies()
+        await page.goto(str(server.make_url("/example-ingress/")))
+        await expect(page.locator("#content")).to_have_attribute("aria-busy", "false")
+        await expect(
+            page.get_by_role("region", name="Saved utility data")
+        ).to_be_visible()
+        authenticated = False
+        await page.get_by_role("button", name="Refresh local utility data").click()
+        await expect(page.locator("#freshness-badge")).to_have_text(
+            "Home Assistant session expired"
+        )
+        await expect(page.get_by_role("alert")).to_contain_text(
+            "Reopen Utilities from Home Assistant"
+        )
+        await expect(
+            page.get_by_role("link", name="Sign in again", exact=True)
+        ).to_be_hidden()
 
 
 async def test_back_returns_from_bill_details_to_bills_then_overview(

@@ -7,13 +7,14 @@ import shutil
 import signal
 import socket
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 from aiohttp import ClientError, ClientSession
-from playwright.async_api import Page, async_playwright
+from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "fictional-utilities-browser-token-not-a-real-credential"
@@ -182,24 +183,94 @@ kind = "electricity"
 
 
 @pytest.fixture
-async def utility_page(web_backend: WebBackend) -> AsyncIterator[Page]:
-    """Use the server's real authenticated browser session, never a token URL."""
+async def utility_page(
+    web_backend: WebBackend, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Page]:
+    """Use a task-owned background Chrome target for configured local checks."""
+    endpoint = os.environ.get("UTILITIES_TEST_CHROME_CDP")
+    if endpoint:
+        monkeypatch.setenv("PW_CHROMIUM_ATTACH_TO_OTHER", "1")
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch()
+        browser = await (
+            playwright.chromium.connect_over_cdp(endpoint, no_defaults=True)
+            if endpoint
+            else playwright.chromium.launch()
+        )
         try:
-            context = await browser.new_context()
-            await context.add_cookies(
-                [
-                    {
-                        "name": "utilities_session",
-                        "value": web_backend.token,
-                        "url": web_backend.origin,
-                        "httpOnly": True,
-                        "sameSite": "Strict",
-                    }
-                ]
-            )
-            page = await context.new_page()
-            yield page
+            if endpoint:
+                async with hidden_chrome_page(browser) as page:
+                    await authenticate(page.context, web_backend)
+                    yield page
+            else:
+                context = await browser.new_context()
+                await authenticate(context, web_backend)
+                yield await context.new_page()
         finally:
             await browser.close()
+
+
+@asynccontextmanager
+async def hidden_chrome_page(browser: Browser) -> AsyncGenerator[Page]:
+    control = await browser.new_browser_cdp_session()
+    target_id = None
+    try:
+        for _ in range(3):
+            previous = set(
+                (await control.send("Target.getBrowserContexts"))["browserContextIds"]
+            )
+            context = await browser.new_context()
+            try:
+                current = set(
+                    (await control.send("Target.getBrowserContexts"))[
+                        "browserContextIds"
+                    ]
+                )
+                created = current - previous
+                if len(created) == 1:
+                    async with context.expect_page(timeout=10000) as opened:
+                        result = await control.send(
+                            "Target.createTarget",
+                            {
+                                "url": "about:blank",
+                                "browserContextId": created.pop(),
+                                "hidden": True,
+                                "background": True,
+                            },
+                        )
+                        target_id = result["targetId"]
+                    yield await opened.value
+                    return
+            finally:
+                await context.close()
+            await asyncio.sleep(0.1)
+        pytest.fail("A task-owned Chrome browser context could not be identified.")
+    finally:
+        try:
+            if target_id:
+                for attempt in range(50):
+                    targets = (await control.send("Target.getTargets"))["targetInfos"]
+                    if not any(target["targetId"] == target_id for target in targets):
+                        break
+                    if attempt == 10:
+                        await control.send(
+                            "Target.closeTarget", {"targetId": target_id}
+                        )
+                    await asyncio.sleep(0.1)
+                else:
+                    pytest.fail("A task-owned Chrome target remained open.")
+        finally:
+            await control.detach()
+
+
+async def authenticate(context: BrowserContext, web_backend: WebBackend) -> None:
+    await context.add_cookies(
+        [
+            {
+                "name": "utilities_session",
+                "value": web_backend.token,
+                "url": web_backend.origin,
+                "httpOnly": True,
+                "sameSite": "Strict",
+            }
+        ]
+    )

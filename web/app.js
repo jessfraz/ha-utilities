@@ -479,6 +479,7 @@ async function load() {
     showNotice('');
     await renderView();
     await navigation.restore();
+    content.querySelector('utilities-mail-review')?.retry?.();
     pollSync();
   } catch (error) {
     if (error.name !== 'AbortError' && ready && !(error instanceof ApiError && [401, 403].includes(error.status))) markConnectionLost();
