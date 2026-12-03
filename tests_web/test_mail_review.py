@@ -8,7 +8,7 @@ from tests_web.conftest import ROOT, WebBackend
 
 
 async def test_replaced_scan_cannot_show_a_different_pdf(
-    utility_page: Page, aiohttp_server: AiohttpServer
+    utility_page: Page, aiohttp_server: AiohttpServer, web_backend: WebBackend
 ) -> None:
     source = "12345678-1111-4444-9999-123456789abc"
     item = "fictional-paper-bill"
@@ -57,8 +57,23 @@ async def test_replaced_scan_cannot_show_a_different_pdf(
             body=b"%PDF-1.4 fictional scan bytes",
         )
 
+    async def kit(_request: web.Request) -> web.Response:
+        async with ClientSession() as client:
+            async with client.get(
+                web_backend.ingress_origin + "/assets/shell.js",
+                headers={
+                    "X-Ingress-Path": "/api/hassio_ingress/fictional",
+                    "X-Remote-User-Id": "test",
+                },
+            ) as response:
+                response.raise_for_status()
+                return web.Response(
+                    body=await response.read(), content_type="text/javascript"
+                )
+
     app = web.Application()
     app.router.add_get(panel, review_page)
+    app.router.add_get("/assets/kit.js", kit)
     app.router.add_static("/assets", ROOT / "custom_components/utilities/frontend")
     app.router.add_get(mail, metadata)
     app.router.add_get(f"{mail}/pdf", pdf)
@@ -251,8 +266,18 @@ async def test_paper_bills_stays_in_utilities_on_click_back_and_refresh(
         await frame.get_by_role("link", name="Spectrum").click()
         await expect(frame.get_by_role("heading", name="Spectrum")).to_be_visible()
         assert page.url == str(server.make_url(f"{sidebar}/paper-bills/review/{key}"))
+        provider_requests = 0
+
+        async def unavailable_providers(route: Route) -> None:
+            nonlocal provider_requests
+            provider_requests += 1
+            await route.fulfill(status=503)
+
+        await page.route("**/v1/providers?*", unavailable_providers)
         await page.reload()
         await expect(frame.get_by_role("heading", name="Spectrum")).to_be_visible()
+        assert provider_requests == 0
+        await page.unroute("**/v1/providers?*", unavailable_providers)
         await page.go_back()
         await expect(frame.get_by_role("link", name="Spectrum")).to_be_visible()
         failed = False

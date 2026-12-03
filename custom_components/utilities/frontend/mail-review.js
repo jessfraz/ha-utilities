@@ -75,7 +75,7 @@ class UtilitiesMailReview extends HTMLElement {
   #path;
   #opened;
   #controller;
-  #documentUrl;
+  #documentController;
   #contents = element('section');
   #status = element('p');
   #retry = action('Retry', () => this.retry());
@@ -120,7 +120,6 @@ class UtilitiesMailReview extends HTMLElement {
   disconnectedCallback() {
     this.#controller?.abort();
     this.#opened = undefined;
-    this.#releaseDocument();
     this.#queueView = undefined;
     this.#setRetry();
   }
@@ -145,18 +144,12 @@ class UtilitiesMailReview extends HTMLElement {
     if (focus) this.#retry.focus();
   }
 
-  #releaseDocument() {
-    if (this.#documentUrl) URL.revokeObjectURL(this.#documentUrl);
-    this.#documentUrl = undefined;
-  }
-
   #start(focus = false) {
     if (!this.isConnected || !this.#hass || this.#path === undefined || this.#opened === this.#path) return;
     const previous = this.#opened;
     const path = this.#path;
     this.#opened = path;
     this.#controller?.abort();
-    this.#releaseDocument();
     this.#controller = new AbortController();
     this.#setRetry();
     this.#contents.replaceChildren();
@@ -320,19 +313,20 @@ class UtilitiesMailReview extends HTMLElement {
     if (focus && !this.shadowRoot.activeElement) (first ?? filter).focus();
   }
 
-  #originalAction(card, choices, path, signal) {
+  #originalAction(card, choices, path, owner) {
+    this.#documentController?.abort();
+    this.#documentController = new AbortController();
+    const signal = AbortSignal.any([owner, this.#documentController.signal]);
     const source = action('View original PDF', async () => {
       source.disabled = true;
       try {
-        const pdf = await this.#request(path, signal, { pdf: true });
-        if (pdf.type !== 'application/pdf') throw new Error('The original PDF is unavailable.');
-        if (!card.isConnected) return;
-        this.#documentUrl = URL.createObjectURL(pdf);
-        const preview = element('iframe');
-        preview.title = 'Original paper bill';
-        preview.src = this.#documentUrl;
-        card.insertBefore(preview, choices.nextSibling);
-        const download = link('Open original PDF in a new tab', this.#documentUrl);
+        const { createPdfDocument } = await import('./kit.js');
+        const document = createPdfDocument(signal, owner => this.#request(path, owner, { pdf: true }));
+        const url = await document.url();
+        if (signal.aborted || !card.isConnected) return;
+        const preview = document.frame(this.ownerDocument, 'Original paper bill');
+        if (preview) card.insertBefore(preview, choices.nextSibling);
+        const download = link('Open original PDF in a new tab', url);
         download.target = '_blank'; download.rel = 'noopener noreferrer';
         source.replaceWith(download);
         download.focus();
@@ -342,7 +336,6 @@ class UtilitiesMailReview extends HTMLElement {
   }
 
   async #show(row, signal) {
-    this.#releaseDocument();
     this.#contents.replaceChildren();
     this.#status.textContent = statuses[row.status];
     const card = element('article');
