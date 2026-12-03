@@ -1452,6 +1452,10 @@
         ],
         "type": "object"
       },
+      "MailItemId": {
+        "pattern": "^[A-Za-z0-9_-]{1,200}$",
+        "type": "string"
+      },
       "MailReview": {
         "properties": {
           "bill_id": {
@@ -1580,6 +1584,7 @@
       },
       "MailSource": {
         "additionalProperties": false,
+        "description": "Stored reviews predate Mail's signed revision contract. Keep all previously accepted revisions readable at their original review IDs.",
         "properties": {
           "instance_id": {
             "format": "uuid",
@@ -1617,7 +1622,7 @@
             "type": "string"
           },
           "source": {
-            "$ref": "#/components/schemas/MailSource"
+            "$ref": "#/components/schemas/ScanReference"
           }
         },
         "required": [
@@ -2026,6 +2031,34 @@
           "archived"
         ],
         "type": "string"
+      },
+      "ScanReference": {
+        "additionalProperties": false,
+        "description": "Identifies a scan at a specific mailbox revision. New references require a non-nil UUID. Property uses the UUID specialization for its older evidence format.",
+        "properties": {
+          "instance_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "item_id": {
+            "$ref": "#/components/schemas/MailItemId"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/ScanRevision"
+          }
+        },
+        "required": [
+          "instance_id",
+          "item_id",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "ScanRevision": {
+        "description": "Mail stores revisions as positive signed SQLite integers.",
+        "format": "int64",
+        "minimum": 1,
+        "type": "integer"
       },
       "Service": {
         "additionalProperties": false,
@@ -2599,7 +2632,7 @@
   "info": {
     "description": "Local utility observations and explicit coverage. Bearer owner credential or authenticated HA bridge. Sync reads providers only; no payments or service changes.",
     "title": "Utilities API",
-    "version": "0.1.27"
+    "version": "0.1.28"
   },
   "openapi": "3.0.3",
   "paths": {

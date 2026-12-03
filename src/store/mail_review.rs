@@ -16,7 +16,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::{DateTime, NaiveDate};
 use serde::{Deserialize, Serialize};
-use sqlx::{Acquire, Row, Sqlite, Transaction};
+use sqlx::{Acquire, Row, Sqlite, SqliteConnection, Transaction};
 use std::collections::BTreeMap;
 
 pub(crate) const INSERT_DOCUMENT: &str =
@@ -79,14 +79,24 @@ impl Store {
         deployment: &str,
         input: MailSubmission,
     ) -> Result<MailIntakeResult, ImportError> {
-        let id = input.source.id()?;
+        let source = crate::mail_review::MailSource::from(input.source);
+        let id = source.id()?;
         let extraction = extract(&input.pages)?;
-        if !input.manual && !extraction.bill_like {
-            return Ok(MailIntakeResult {
-                status: ReviewStatus::NotBill,
-                review_id: None,
-            });
-        }
+        // A new unrelated scan never needs its PDF decoded or a write lock.
+        // A previous manual review still owns this revision, even when the
+        // automatic classifier would skip its OCR.
+        let existing_unclassified = if !input.manual && !extraction.bill_like {
+            let mut connection = self.pool.acquire().await?;
+            let Some(saved) = read_review(&mut connection, deployment, &id).await? else {
+                return Ok(MailIntakeResult {
+                    status: ReviewStatus::NotBill,
+                    review_id: None,
+                });
+            };
+            Some(saved)
+        } else {
+            None
+        };
         let pdf = STANDARD
             .decode(input.pdf)
             .map_err(|_| ImportError::Invalid)?;
@@ -95,13 +105,20 @@ impl Store {
         }
         let document = digest(&pdf);
         let ocr_sha256 = digest(&serde_json::to_vec(&input.pages)?);
-        let mut tx = self.pool.begin_with(queries::BEGIN_INGEST).await?;
-        if let Some(row) = read_review(&mut tx, deployment, &id).await? {
+        let replay = |row: SavedReview| {
             if row.view.document_sha256 != document || row.ocr_sha256 != ocr_sha256 {
                 return Err(ImportError::Conflict);
             }
+            Ok(outcome(row.view))
+        };
+        if let Some(row) = existing_unclassified {
+            return replay(row);
+        }
+        let mut tx = self.pool.begin_with(queries::BEGIN_INGEST).await?;
+        if let Some(row) = read_review(&mut tx, deployment, &id).await? {
+            let result = replay(row)?;
             tx.commit().await?;
-            return Ok(outcome(row.view));
+            return Ok(result);
         }
         sqlx::query(INSERT_DOCUMENT)
             .bind(deployment)
@@ -112,7 +129,7 @@ impl Store {
         let mut row = SavedReview {
             view: MailReview {
                 id,
-                source: input.source,
+                source,
                 document_sha256: document,
                 status: ReviewStatus::Pending,
                 reason: Some(ReviewReason::UnreadableOrAmbiguous),
@@ -323,14 +340,14 @@ fn outcome(row: MailReview) -> MailIntakeResult {
 }
 
 async fn read_review(
-    tx: &mut Transaction<'_, Sqlite>,
+    connection: &mut SqliteConnection,
     deployment: &str,
     id: &str,
 ) -> Result<Option<SavedReview>, ImportError> {
     let payload: Option<String> = sqlx::query_scalar(REVIEW)
         .bind(deployment)
         .bind(id)
-        .fetch_optional(&mut **tx)
+        .fetch_optional(connection)
         .await?;
     Ok(payload
         .map(|json| serde_json::from_str(&json))

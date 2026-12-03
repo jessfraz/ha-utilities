@@ -63,7 +63,7 @@ def source(value: object) -> tuple[str, str, int]:
         or not isinstance(item, str)
         or not re.fullmatch(_ID, item)
         or type(revision) is not int
-        or not 0 < revision < 2**64
+        or not 0 < revision < 2**63
     ):
         raise web.HTTPBadRequest(reason="Invalid Mail reference")
     return instance, item, revision
