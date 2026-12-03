@@ -78,6 +78,10 @@ class UtilitiesMailReview extends HTMLElement {
   #documentUrl;
   #contents = element('section');
   #status = element('p');
+  #retry = action('Retry', () => this.retry());
+  #retryLoad;
+  // Keep the queue controls while a nested review owns the visible route.
+  #queueView;
 
   constructor() {
     super();
@@ -88,7 +92,8 @@ class UtilitiesMailReview extends HTMLElement {
     this.#header.append(element('h1', 'Paper bills'));
     this.#status.setAttribute('role', 'status');
     this.#status.setAttribute('aria-live', 'polite');
-    this.#main.append(this.#header, this.#status, this.#contents);
+    this.#retry.hidden = true;
+    this.#main.append(this.#header, this.#status, this.#retry, this.#contents);
     root.append(css, this.#main);
   }
 
@@ -116,6 +121,28 @@ class UtilitiesMailReview extends HTMLElement {
     this.#controller?.abort();
     this.#opened = undefined;
     this.#releaseDocument();
+    this.#queueView = undefined;
+    this.#setRetry();
+  }
+
+  retry() {
+    const retry = this.#retryLoad;
+    if (!retry) return;
+    const focus = this.shadowRoot.activeElement === this.#retry;
+    this.#setRetry();
+    retry(focus);
+  }
+
+  #setRetry(retry) {
+    this.#retryLoad = retry;
+    this.#retry.hidden = !retry;
+  }
+
+  #loadError(error, signal, retry, focus) {
+    if (signal.aborted) return;
+    this.#error(error, signal);
+    this.#setRetry(retry);
+    if (focus) this.#retry.focus();
   }
 
   #releaseDocument() {
@@ -123,18 +150,26 @@ class UtilitiesMailReview extends HTMLElement {
     this.#documentUrl = undefined;
   }
 
-  #start() {
+  #start(focus = false) {
     if (!this.isConnected || !this.#hass || this.#path === undefined || this.#opened === this.#path) return;
-    this.#opened = this.#path;
+    const previous = this.#opened;
+    const path = this.#path;
+    this.#opened = path;
     this.#controller?.abort();
     this.#releaseDocument();
     this.#controller = new AbortController();
+    this.#setRetry();
     this.#contents.replaceChildren();
     this.#status.textContent = 'Loading paper bills…';
     const signal = this.#controller.signal;
     this.#header.querySelector('a')?.remove();
     if (this.#path && this.#path !== '/') this.#header.append(this.#link('Review queue', ''));
-    this.#open(this.#path, signal).catch(error => this.#error(error, signal));
+    this.#open(path, signal, previous).catch(error => {
+      this.#loadError(error, signal, focusRetry => {
+        this.#opened = undefined;
+        this.#start(focusRetry);
+      }, focus);
+    });
   }
 
   #error(error, signal) {
@@ -162,7 +197,7 @@ class UtilitiesMailReview extends HTMLElement {
     return value;
   }
 
-  async #open(path, signal) {
+  async #open(path, signal, previous) {
     if (!this.#navigation && location.pathname.split('/')[1] === panel) {
       const kit = await import('./kit.js').catch(() => null);
       signal.throwIfAborted();
@@ -194,59 +229,95 @@ class UtilitiesMailReview extends HTMLElement {
         try {
           const intake = await this.#request(`${base}/scan`, signal, { body: { instance_id, item_id, revision: item.revision } });
           if (!/^[a-f0-9]{64}$/.test(intake.review_id)) throw new Error('The scan review was not saved.');
-          if (this.#navigation) this.#navigation.go(`/review/${intake.review_id}`);
-          else await this.#show(await this.#request(`${base}/reviews/${intake.review_id}`, signal), signal);
+          this.#queueView = undefined;
+          const saved = `/review/${intake.review_id}`;
+          if (this.#navigation) this.#navigation.go(saved);
+          else location.assign(`/${panel}${saved}`);
         } catch (error) { this.#error(error, signal); open.disabled = false; }
       });
       choices.append(open);
-      card.append(element('h2', item.sender || 'Original Mail scan'), choices);
+      const title = element('h2', item.sender || 'Original Mail scan');
+      title.tabIndex = -1;
+      card.append(title, choices);
       this.#contents.append(card);
       this.#status.textContent = '';
+      title.focus();
       return;
     }
     if (path && path !== '/') throw new Error('Choose a paper bill from the review queue or Mail.');
-    const filter = element('select');
-    filter.setAttribute('aria-label', 'Paper bill status');
-    for (const [value, label] of Object.entries(statuses)) filter.append(option(label, value));
-    const rows = element('div');
-    let pending;
-    const refresh = async () => {
-      pending?.abort();
-      pending = new AbortController();
-      const current = AbortSignal.any([signal, pending.signal]);
-      try { await this.#queue(rows, filter.value, current); }
-      catch (error) { this.#error(error, current); }
-    };
-    filter.addEventListener('change', refresh);
-    this.#contents.append(filter, rows);
-    await refresh();
+    if (!this.#queueView) {
+      const filter = element('select');
+      filter.setAttribute('aria-label', 'Paper bill status');
+      for (const [value, label] of Object.entries(statuses)) filter.append(option(label, value));
+      filter.addEventListener('change', () => void this.#loadQueue());
+      this.#queueView = { filter, rows: element('div'), ready: false, status: '' };
+    }
+    const queue = this.#queueView;
+    this.#contents.append(queue.filter, queue.rows);
+    if (!queue.ready) await this.#loadQueue();
+    else this.#status.textContent = queue.status;
+    if (!signal.aborted && previous && queue.ready) {
+      const key = reviewRoute.exec(previous)?.[1];
+      const opener = key ? queue.rows.querySelector(`[data-review-id="${key}"]`) : null;
+      (opener ?? queue.filter).focus();
+    }
   }
 
-  async #queue(rows, status, signal, page) {
-    const query = new URLSearchParams({ status });
+  async #loadQueue(page, button, focus = false) {
+    const queue = this.#queueView;
+    const { filter, rows } = queue;
+    queue.pending?.abort();
+    queue.pending = new AbortController();
+    const signal = AbortSignal.any([this.#controller.signal, queue.pending.signal]);
+    this.#setRetry();
+    if (!page) {
+      queue.ready = false;
+      rows.replaceChildren();
+      this.#status.textContent = 'Loading paper bills…';
+    }
+    const query = new URLSearchParams({ status: filter.value });
     if (page) query.set('page', page);
-    const result = await this.#request(`${base}?${query}`, signal);
-    this.#status.textContent = result.items.length || page ? '' : 'No paper bills in this view.';
-    if (!page) rows.replaceChildren();
-    const more = rows.querySelector('[data-more]');
-    if (more) more.remove();
+    if (button) button.disabled = true;
+    let result;
+    try {
+      result = await this.#request(`${base}?${query}`, signal);
+    } catch (error) {
+      if (button) button.disabled = false;
+      if (signal.aborted) return;
+      if (button) {
+        this.#error(error, signal);
+        if (focus && !this.shadowRoot.activeElement) button.focus();
+      } else {
+        this.#loadError(error, signal, focusRetry => void this.#loadQueue(undefined, undefined, focusRetry), focus);
+      }
+      return;
+    }
+    button?.remove();
+    let first;
     for (const row of result.items) {
       const card = element('article');
       const issuer = names[row.draft.issuer] ?? 'Unidentified sender';
-      card.append(this.#link(issuer, `/review/${encodeURIComponent(row.id)}`));
+      const review = this.#link(issuer, `/review/${encodeURIComponent(row.id)}`);
+      review.dataset.reviewId = row.id;
+      first ??= review;
+      card.append(review);
       if (row.draft.issued_on) card.append(element('p', row.draft.issued_on));
       if (row.reason) card.append(element('p', reasons[row.reason]));
       rows.append(card);
     }
-    if (result.next_page) {
-      const button = action('Load more', async () => {
-        button.disabled = true;
-        try { await this.#queue(rows, status, signal, result.next_page); }
-        catch (error) { this.#error(error, signal); button.disabled = false; }
+    const next = result.next_page;
+    if (next) {
+      const more = action('Load more', () => {
+        void this.#loadQueue(next, more, this.shadowRoot.activeElement === more);
       });
-      button.dataset.more = '';
-      rows.append(button);
+      rows.append(more);
     }
+    const added = result.items.length;
+    queue.ready = true;
+    queue.status = page ? `${added} more paper bill${added === 1 ? '' : 's'} loaded.`
+      : added ? '' : 'No paper bills in this view.';
+    this.#status.textContent = queue.status;
+    if (focus && !this.shadowRoot.activeElement) (first ?? filter).focus();
   }
 
   #originalAction(card, choices, path, signal) {
@@ -277,6 +348,7 @@ class UtilitiesMailReview extends HTMLElement {
     const card = element('article');
     const issuer = names[row.draft.issuer] ?? 'Unidentified sender';
     const title = element('h2', issuer);
+    title.tabIndex = -1;
     const choices = element('div');
     choices.className = 'actions';
     choices.append(this.#originalAction(card, choices, `${base}/reviews/${row.id}/document`, signal));
@@ -284,6 +356,7 @@ class UtilitiesMailReview extends HTMLElement {
     if (row.reason) card.append(element('p', reasons[row.reason]));
     if (row.bill_id) card.append(element('p', 'The original PDF was added to the matching bill’s source documents.'));
     this.#contents.append(card);
+    title.focus();
     if (row.status !== 'pending') return;
     const archive = action('Archive without importing', async () => {
       if (!window.confirm('Archive this paper copy without changing the utility ledger?')) return;
@@ -359,6 +432,7 @@ class UtilitiesMailReview extends HTMLElement {
     control.disabled = true;
     try {
       const row = await this.#request(`${base}/reviews/${id}/review`, signal, { body });
+      this.#queueView = undefined;
       await this.#show(row, signal);
     } catch (error) {
       this.#error(error, signal);

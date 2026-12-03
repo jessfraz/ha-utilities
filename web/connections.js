@@ -41,7 +41,7 @@ function openBayouTab() {
 
 export function createConnections({ api, node, providers, updated, details, onError }) {
   const dialog = document.createElement('dialog');
-  dialog.className = 'connection-dialog';
+  dialog.className = 'connection-dialog dialog-panel';
   dialog.setAttribute('aria-labelledby', 'connection-title');
   const header = node('div', undefined, 'dialog-heading');
   const title = node('h2', 'Connect utility');
@@ -50,13 +50,13 @@ export function createConnections({ api, node, providers, updated, details, onEr
   close.type = 'button';
   close.setAttribute('aria-label', 'Close utility connection');
   header.append(title, close);
-  const body = node('div', undefined, 'connection-body');
+  const body = node('div', undefined, 'connection-body dialog-body');
   body.tabIndex = 0;
   body.setAttribute('role', 'region');
   body.setAttribute('aria-label', 'Connection details');
   const error = node('p', '', 'notice error');
   error.setAttribute('role', 'alert');
-  const footer = node('div', undefined, 'connection-footer');
+  const footer = node('div', undefined, 'connection-footer dialog-footer');
   dialog.append(header, body, error, footer);
   document.body.append(dialog);
   let controller = null;
