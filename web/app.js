@@ -1,4 +1,4 @@
-import { createAppNavigation, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
+import { createAppNavigation, createMetricGroup, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
 import { createConnections } from './connections.js?v=__HA_APP_ASSET_ID__';
 
 const byId = (id) => document.getElementById(id);
@@ -659,6 +659,10 @@ async function renderPaperBills(signal) {
   panel.route = { path: activeRoute.paperPath ?? '' };
 }
 
+const metrics = node('section', undefined, 'metrics');
+metrics.setAttribute('aria-label', 'Saved utility data');
+const overviewMetrics = createMetricGroup(metrics);
+
 async function renderOverview(signal, current) {
   if (!accounts.length) {
     const setup = empty('Connect your first utility', 'Add your utility connection to see bills and usage here.');
@@ -680,16 +684,14 @@ async function renderOverview(signal, current) {
   ]);
   if (current !== generation) return;
   const fragment = document.createDocumentFragment();
-  const metrics = node('section', undefined, 'metrics');
-  metrics.setAttribute('aria-label', 'Saved utility data');
   const vendors = importedVendors();
-  const utilityCount = new Set(accounts.map(companyKey)).size;
-  const values = [[utilityCount, vendors.size ? 'Utilities' : 'Utility accounts'], [summary.bills, 'Saved bills'], ...(hasCollections ? [[summary.collections, 'Saved trash collections']] : []), [summary.usage_intervals, 'Usage intervals']];
-  for (const [value, title] of values) {
-    const metric = node('div', undefined, 'metric');
-    metric.append(node('span', count(value), 'metric-value'), node('span', title, 'metric-label'));
-    metrics.append(metric);
-  }
+  const values = [
+    { id: 'utilities', label: vendors.size ? 'Utilities' : 'Utility accounts', value: count(new Set(accounts.map(companyKey)).size) },
+    { id: 'bills', label: 'Saved bills', value: count(summary.bills) },
+  ];
+  if (hasCollections) values.push({ id: 'collections', label: 'Saved trash collections', value: count(summary.collections) });
+  values.push({ id: 'usage', label: 'Usage intervals', value: count(summary.usage_intervals) });
+  overviewMetrics.update(values);
   const imported = importStatus();
   const warnings = accountWarnings();
   const freshness = node('section', undefined, `freshness${warnings.length ? ' attention' : ''}`);
@@ -1140,13 +1142,12 @@ async function showBill(id, { showDocuments = false } = {}) {
     const heading = node('p');
     heading.append(accountBadge(bill.account_id));
     const total = node('p', money(bill.total), 'detail-total');
-    const fields = node('dl');
-    for (const [title, value] of [
+    const fields = detailFields([
       ['Issued', calendarDate(bill.issued_on)], ['Due', calendarDate(bill.due_on)],
       ['Billing period', bill.period_from && bill.period_to ? `${calendarDate(bill.period_from)} – ${calendarDate(bill.period_to)}` : 'Date unavailable'],
       [bill.provider === 'bayou' ? 'Previous-cycle balance' : 'Outstanding balance', money(bill.outstanding_balance)], ['Provider status', bill.source_status ?? 'Not reported'],
       ['Provider', label(bill.provider)], ['Observed', timestamp(bill.observed_at)],
-    ]) fields.append(node('dt', title), node('dd', value));
+    ]);
     const balanceMeaning = bill.provider === 'bayou' ? 'Bill totals cover the entire selected utility account, including meters not selected for usage. Bayou reports outstanding balance from the previous billing cycle.' : 'Outstanding balance is the source-reported value on this bill.';
     body.replaceChildren(heading, total, fields, node('p', `${balanceMeaning} It is not a live account balance or confirmation of settlement. Provider status describes the provider record, not whether a payment settled. No payment actions are available in Utilities.`, 'detail-note'));
   } catch (error) {
@@ -1176,7 +1177,7 @@ function quantity(value) {
 }
 
 function detailFields(entries) {
-  const fields = node('dl', undefined, 'billing-fields');
+  const fields = node('dl', undefined, 'kit-detail-list');
   for (const [name, value] of entries) {
     if (value != null) fields.append(node('dt', name), node('dd', value));
   }
