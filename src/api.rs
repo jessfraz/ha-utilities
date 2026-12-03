@@ -999,7 +999,15 @@ fn static_response(
     content: impl Into<Body>,
     content_type: &str,
 ) -> Result<Response<Body>, HttpError> {
-    Response::builder().header("content-type",content_type).header("cache-control","no-store").header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'").body(content.into()).map_err(|_|HttpError::for_internal_error("response_error".to_owned()))
+    static_response_with_cache(content, content_type, "no-store")
+}
+
+fn static_response_with_cache(
+    content: impl Into<Body>,
+    content_type: &str,
+    cache_control: &'static str,
+) -> Result<Response<Body>, HttpError> {
+    Response::builder().header("content-type",content_type).header("cache-control", cache_control).header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'").body(content.into()).map_err(|_|HttpError::for_internal_error("response_error".to_owned()))
 }
 #[endpoint {method=GET,path="/",tags=["web"]}]
 async fn index(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
@@ -1013,7 +1021,7 @@ async fn index(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, 
             .map_err(|_| HttpError::for_internal_error("response_error".to_owned()));
     }
     static_response(
-        include_str!("../web/index.html").replace(
+        ha_app_ui::version_asset_links(include_str!("../web/index.html")).replace(
             "<html ",
             if request.context().ingress_peer.is_some() {
                 "<html data-ingress=\"true\" "
@@ -1033,7 +1041,7 @@ struct Login {
 async fn login_page(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
     ingress(&request)?;
     static_response(
-        include_str!("../web/login.html"),
+        ha_app_ui::version_asset_links(include_str!("../web/login.html")),
         "text/html; charset=utf-8",
     )
 }
@@ -1085,30 +1093,27 @@ async fn asset(
     path: Path<AssetPath>,
 ) -> Result<Response<Body>, HttpError> {
     ingress(&request)?;
-    let (content, mime) = match path.into_inner().name.as_str() {
-        "app.js" => (
-            include_str!("../web/app.js"),
-            "text/javascript; charset=utf-8",
+    let javascript = "text/javascript; charset=utf-8";
+    let css = "text/css; charset=utf-8";
+    let kit_cache = ha_app_ui::asset_cache_control(request.request.uri().query());
+    match path.into_inner().name.as_str() {
+        "app.js" => static_response(
+            ha_app_ui::version_asset_links(include_str!("../web/app.js")),
+            javascript,
         ),
-        "app.css" => (include_str!("../web/app.css"), "text/css; charset=utf-8"),
-        "connections.js" => (
-            include_str!("../web/connections.js"),
-            "text/javascript; charset=utf-8",
+        "app.css" => static_response(include_str!("../web/app.css"), css),
+        "connections.js" => static_response(include_str!("../web/connections.js"), javascript),
+        "login.js" => static_response(
+            ha_app_ui::version_asset_links(include_str!("../web/login.js")),
+            javascript,
         ),
-        "login.js" => (
-            include_str!("../web/login.js"),
-            "text/javascript; charset=utf-8",
-        ),
-        "shell.js" => (ha_app_ui::SCRIPT, "text/javascript; charset=utf-8"),
-        "shell.css" => (ha_app_ui::STYLESHEET, "text/css; charset=utf-8"),
-        _ => {
-            return Err(fail(
-                dropshot::ClientErrorStatusCode::NOT_FOUND,
-                "not_found",
-            ));
-        }
-    };
-    static_response(content, mime)
+        "shell.js" => static_response_with_cache(ha_app_ui::SCRIPT, javascript, kit_cache),
+        "shell.css" => static_response_with_cache(ha_app_ui::STYLESHEET, css, kit_cache),
+        _ => Err(fail(
+            dropshot::ClientErrorStatusCode::NOT_FOUND,
+            "not_found",
+        )),
+    }
 }
 #[endpoint {method=GET,path="/openapi.json",tags=["system"]}]
 async fn schema(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {

@@ -1,4 +1,4 @@
-import { createAppNavigation, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, setNotice } from './shell.js';
+import { createAppNavigation, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
 import { createConnections } from './connections.js';
 
 const byId = (id) => document.getElementById(id);

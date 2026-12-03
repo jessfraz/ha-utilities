@@ -902,17 +902,17 @@ dependencies = [
 
 [[package]]
 name = "ha-app-kit-ha"
-version = "0.1.13"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.13#c6d5210a3f599a54f9fb933bb57f3d9189cd1248"
+version = "0.1.14"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.14#a4fc48ebe946264cf491321327d9b1ad83da35c0"
 
 [[package]]
 name = "ha-app-ui"
-version = "0.1.13"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.13#c6d5210a3f599a54f9fb933bb57f3d9189cd1248"
+version = "0.1.14"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.14#a4fc48ebe946264cf491321327d9b1ad83da35c0"
 
 [[package]]
 name = "ha-utilities"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
