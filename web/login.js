@@ -1,4 +1,4 @@
-import { mountAppShell, setNotice } from './shell.js';
+import { mountAppShell, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
 
 const form = document.getElementById('login-form');
 const token = document.getElementById('token');
