@@ -1,12 +1,10 @@
 //! Paper bill intake owns source identity and conservative extraction.
-use crate::{
-    config::valid_id,
-    imports::{
-        BillInput, BillReference, BillScope, BillTotals, ImportError, ImportProvider, Period,
-        SourceRef, SourceRole, digest,
-    },
+use crate::imports::{
+    BillInput, BillReference, BillScope, BillTotals, ImportError, ImportProvider, Period,
+    SourceRef, SourceRole, digest,
 };
 use chrono::NaiveDate;
+use ha_mail_reference::{MailItemId, ScanReference};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -16,6 +14,8 @@ pub const MAX_MAIL_DOCUMENT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_MAIL_REQUEST_BYTES: usize = 44 * 1024 * 1024;
 pub const MAX_OCR_BYTES: usize = 128 * 1024;
 
+/// Stored reviews predate Mail's signed revision contract. Keep all previously
+/// accepted revisions readable at their original review IDs.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MailSource {
@@ -24,16 +24,19 @@ pub struct MailSource {
     pub revision: u64,
 }
 
+impl From<ScanReference> for MailSource {
+    fn from(source: ScanReference) -> Self {
+        Self {
+            instance_id: source.instance_id.get(),
+            item_id: source.item_id.to_string(),
+            revision: source.revision.get().cast_unsigned(),
+        }
+    }
+}
+
 impl MailSource {
     pub fn id(&self) -> Result<String, ImportError> {
-        if self.instance_id.is_nil()
-            || !valid_id(&self.item_id)
-            || !self
-                .item_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-            || self.revision == 0
-        {
+        if self.instance_id.is_nil() || !MailItemId::is_valid(&self.item_id) || self.revision == 0 {
             return Err(ImportError::Invalid);
         }
         Ok(digest(&serde_json::to_vec(self)?))
@@ -43,7 +46,7 @@ impl MailSource {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MailSubmission {
-    pub source: MailSource,
+    pub source: ScanReference,
     pub pages: Vec<String>,
     pub pdf: String,
     pub manual: bool,

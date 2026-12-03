@@ -2,6 +2,7 @@ mod support;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chrono::NaiveDate;
+use ha_mail_reference::ScanReference;
 use ha_utilities::{
     imports::{
         BillInput, BillReference, BillScope, BillTotals, ImportAccount, ImportProvider,
@@ -9,8 +10,8 @@ use ha_utilities::{
         digest,
     },
     mail_review::{
-        MailIntakeResult, MailReview, MailReviewDecision, MailReviewPage, MailSource,
-        MailSubmission, ReviewReason, ReviewStatus,
+        MailIntakeResult, MailReview, MailReviewDecision, MailReviewPage, MailSubmission,
+        ReviewReason, ReviewStatus,
     },
     models::{Service, ServiceKind},
 };
@@ -101,10 +102,10 @@ fn bill(month: u32, amount: i64, reference: BillReference) -> BillInput {
 fn paper(instance: Uuid, id: &str, month: u32, amount: &str) -> MailSubmission {
     let period_end = NaiveDate::from_ymd_opt(2026, month + 1, 9).unwrap();
     MailSubmission {
-        source: MailSource {
-            instance_id: instance,
-            item_id: id.to_owned(),
-            revision: 3,
+        source: ScanReference {
+            instance_id: instance.try_into().unwrap(),
+            item_id: id.to_owned().try_into().unwrap(),
+            revision: 3.try_into().unwrap(),
         },
         pages: vec![format!(
             "Spectrum\nAccount Number: {PRINTED_ACCOUNT}\nStatement Date: 2026-{month:02}-10\nDue Date: 2026-{:02}-10\nBilling Period: 2026-{month:02}-10 to {period_end}\nTotal Amount Due: ${amount}",
@@ -202,10 +203,10 @@ async fn first_scan_waits_for_exact_match_then_deduplicates_in_either_arrival_or
     );
     assert_eq!(intake(&app, &first).await.status, ReviewStatus::Duplicate);
 
-    let mut second = paper(first.source.instance_id, "second", 6, "60.00");
+    let mut second = paper(first.source.instance_id.get(), "second", 6, "60.00");
     second.manual = true;
     assert_eq!(intake(&app, &second).await.status, ReviewStatus::Pending);
-    let third = paper(first.source.instance_id, "third", 7, "70.00");
+    let third = paper(first.source.instance_id.get(), "third", 7, "70.00");
     let (a, b) = tokio::join!(intake(&app, &third), intake(&app, &third));
     assert_eq!(a.review_id, b.review_id);
     assert_eq!(a.status, ReviewStatus::Imported);
@@ -267,7 +268,7 @@ async fn first_scan_waits_for_exact_match_then_deduplicates_in_either_arrival_or
         &retained.related[0].record,
         ImportRecord::Payment(payment) if payment.bill == Some(BillReference::StatementCycle("2026-07".to_owned()))
     ));
-    let changed = paper(first.source.instance_id, "third", 7, "77.00");
+    let changed = paper(first.source.instance_id.get(), "third", 7, "77.00");
     assert_eq!(
         post(&app, "mail-bills/intake")
             .json(&changed)
@@ -283,7 +284,12 @@ async fn first_scan_waits_for_exact_match_then_deduplicates_in_either_arrival_or
         .await
         .unwrap();
     assert_eq!(count, 3);
-    let conflict = paper(first.source.instance_id, "different-amount", 7, "99.00");
+    let conflict = paper(
+        first.source.instance_id.get(),
+        "different-amount",
+        7,
+        "99.00",
+    );
     let conflict = intake(&app, &conflict).await;
     assert_eq!(conflict.status, ReviewStatus::Pending);
     assert_eq!(
@@ -293,6 +299,84 @@ async fn first_scan_waits_for_exact_match_then_deduplicates_in_either_arrival_or
         Some(ReviewReason::SourceConflict)
     );
     app.close().await;
+}
+
+#[tokio::test]
+async fn automatic_replay_uses_the_saved_review_before_classifying_the_scan() {
+    let app = App::start().await;
+    let mailbox = Uuid::parse_str("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").unwrap();
+    let mut submission = paper(mailbox, "manual", 5, "20.00");
+    submission.manual = true;
+    submission.pages = vec!["Unclassified document".to_owned()];
+    let saved = intake(&app, &submission).await;
+    assert_eq!(saved.status, ReviewStatus::Pending);
+    assert_eq!(
+        saved.review_id.as_deref(),
+        Some("681f0dd4e7b4c35764010a6182dca1294c0392a1dcdbb54c6cd77fa59bb6275a")
+    );
+
+    submission.manual = false;
+    let replay = intake(&app, &submission).await;
+    assert_eq!(replay.status, saved.status);
+    assert_eq!(replay.review_id, saved.review_id);
+
+    submission.pages = vec!["Different unclassified document".to_owned()];
+    assert_eq!(
+        post(&app, "mail-bills/intake")
+            .json(&submission)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn signed_mail_revision_limit_preserves_existing_unsigned_reviews() {
+    use ha_utilities::mail_review::MailSource;
+    #[derive(serde::Serialize)]
+    struct LegacyIntake<'a> {
+        source: &'a MailSource,
+        pages: &'a [String],
+        pdf: &'a str,
+        manual: bool,
+    }
+    let app = App::start().await;
+    let mut submission = paper(Uuid::now_v7(), "old-wire", 5, "20.00");
+    submission.source.revision = i64::MAX.try_into().unwrap();
+    let saved = intake(&app, &submission).await.review_id.unwrap();
+    let mut prior = review(&app, &saved).await.source;
+    assert_eq!(prior.revision, i64::MAX.cast_unsigned());
+    let nil = MailSource {
+        instance_id: Uuid::nil(),
+        ..prior.clone()
+    };
+    prior.revision = u64::MAX;
+    for source in [&nil, &prior] {
+        let legacy = LegacyIntake {
+            source,
+            pages: &submission.pages,
+            pdf: &submission.pdf,
+            manual: true,
+        };
+        assert_eq!(
+            post(&app, "mail-bills/intake")
+                .json(&legacy)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    // Recreate the JSON persisted by the former u64 intake. SQLite stores
+    // this value inside the review payload, not in an INTEGER column.
+    let legacy_id = prior.id().unwrap();
+    sqlx::query("UPDATE mail_bill_reviews SET id=?1,payload=json_set(payload,'$.view.id',?1,'$.view.source.revision',json(?2)) WHERE deployment=?3 AND id=?4")
+        .bind(&legacy_id).bind(u64::MAX.to_string()).bind("demo").bind(&saved)
+        .execute(app.store.pool()).await.unwrap();
+    assert_eq!(review(&app, &legacy_id).await.source, prior);
 }
 
 #[tokio::test]
@@ -377,7 +461,7 @@ async fn provider_policies_and_unrelated_mail_preserve_ledger_and_source_scope()
         archives
             .items
             .iter()
-            .any(|entry| entry.source.item_id == "waste")
+            .any(|entry| entry.source.item_id.as_str() == "waste")
     );
     let response = Client::new()
         .get(format!(
