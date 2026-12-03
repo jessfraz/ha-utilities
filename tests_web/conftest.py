@@ -286,7 +286,7 @@ async def authenticate(context: BrowserContext, web_backend: WebBackend) -> None
 
 @asynccontextmanager
 async def capture_asset_hashes(page: Page, file: Path) -> AsyncGenerator[None]:
-    """Record the assets used by the screenshot, including versioned Kit responses."""
+    """Record the fingerprinted app and Kit assets used by the screenshot."""
     kit = {"shell.js", "shell.css"}
     names = {"app.js", "app.css", "connections.js"} | kit
     assets: dict[str, Response] = {}
@@ -303,13 +303,16 @@ async def capture_asset_hashes(page: Page, file: Path) -> AsyncGenerator[None]:
         page.remove_listener("response", collect)
 
     assert assets.keys() == names
-    versions = {urlsplit(assets[name].url).query for name in kit}
-    assert len(versions) == 1 and next(iter(versions)).startswith("v=")
+    for group in (kit, names - kit):
+        versions = {urlsplit(assets[name].url).query for name in group}
+        assert len(versions) == 1 and next(iter(versions)).startswith("v=")
     hashes = {}
     for name, response in assets.items():
         assert response.ok, response.url
-        cache = "private, max-age=31536000, immutable" if name in kit else "no-store"
-        assert response.headers.get("cache-control") == cache, response.url
+        assert (
+            response.headers.get("cache-control")
+            == "private, max-age=31536000, immutable"
+        ), response.url
         hashes[name] = sha256(await response.body()).hexdigest()
     await asyncio.to_thread(
         file.write_text, json.dumps(hashes, indent=2, sort_keys=True) + "\n"

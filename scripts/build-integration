@@ -1,102 +1,28 @@
 #!/usr/bin/env python3
-"""Bundle the locked HA App Kit helper and optionally build the Marketplace ZIP."""
+"""Run the Marketplace producer from the same locked Kit as this app's UI."""
 
-import argparse
 import json
+import os
 import subprocess
 import sys
-import tempfile
-import zipfile
 from pathlib import Path
 
-
-def check_brand(producer: Path, app: Path, integration: Path, root: Path) -> None:
-    subprocess.run(
-        [
-            sys.executable,
-            str(producer.with_name("brand.py")),
-            "--check",
-            "--app",
-            str(app),
-            "--integration",
-            str(integration),
-        ],
-        cwd=root,
-        check=True,
+root = Path(__file__).resolve().parents[1]
+metadata = json.loads(
+    subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=root
     )
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, help="Write the integration ZIP here")
-    parser.add_argument(
-        "--check-brand",
-        type=Path,
-        metavar="APP",
-        help="Check the native icons for this App",
-    )
-    args = parser.parse_args()
-    root = Path(__file__).resolve().parents[1]
-    (manifest,) = (root / "custom_components").glob("*/manifest.json")
-    integration = manifest.parent
-    metadata = json.loads(
-        subprocess.check_output(
-            ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=root
-        )
-    )
-    (kit,) = [p for p in metadata["packages"] if p["name"] == "ha-app-kit-ha"]
-    (ui,) = [p for p in metadata["packages"] if p["name"] == "ha-app-ui"]
-    if kit["source"] != ui["source"]:
-        raise SystemExit("HA App Kit crates must share one locked source")
-    producer = Path(kit["manifest_path"]).parent / "bundle.py"
-    app = args.check_brand
-    if app is not None:
-        check_brand(producer, app, integration, root)
-    receipt = json.loads(
-        subprocess.check_output(
-            [sys.executable, str(producer), "--integration", str(integration)], cwd=root
-        )
-    )
-    if args.output is None:
-        return
-
-    # Only tracked integration files and the producer's exact output may ship.
-    files = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", str(integration.relative_to(root))], cwd=root
-    ).decode()
-    members = [root / name for name in files.split("\0") if name]
-    helper = integration / "_app_kit"
-    members.extend(helper / name for name in [*receipt["files"], "source.json"])
-    entries = [(path.relative_to(integration).as_posix(), path) for path in members]
-    entries.append(
-        ("frontend/kit.js", Path(ui["manifest_path"]).parent / "src/index.js")
-    )
-    entries.append(("LICENSE", root / "LICENSE"))
-    names = [name for name, _ in entries]
-    if (
-        len(names) != len(set(names))
-        or {"__init__.py", "manifest.json", "repairs.py"} - set(names)
-        or any(not path.is_file() or path.is_symlink() for _, path in entries)
-    ):
-        raise SystemExit("Invalid integration archive contents")
-    args.output.mkdir(parents=True, exist_ok=True)
-    filename = f"{integration.name}.zip"
-    with tempfile.TemporaryDirectory(dir=args.output) as temp:
-        staging = Path(temp)
-        zip_path = staging / filename
-        with zipfile.ZipFile(zip_path, "w") as archive:
-            for name, path in sorted(entries):
-                info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
-                info.external_attr = 0o100644 << 16
-                info.compress_type = zipfile.ZIP_DEFLATED
-                archive.writestr(info, path.read_bytes())
-        if app is not None:
-            extracted = staging / "installed"
-            with zipfile.ZipFile(zip_path) as archive:
-                archive.extractall(extracted)
-            check_brand(producer, app, extracted, root)
-        zip_path.replace(args.output / filename)
-
-
-if __name__ == "__main__":
-    main()
+)
+(kit,) = [pkg for pkg in metadata["packages"] if pkg["name"] == "ha-app-kit-ha"]
+producer = Path(kit["manifest_path"]).parent / "marketplace.py"
+os.execv(
+    sys.executable,
+    [
+        sys.executable,
+        str(producer),
+        "--root",
+        str(root),
+        "--frontend-kit",
+        *sys.argv[1:],
+    ],
+)

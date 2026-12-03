@@ -1021,7 +1021,7 @@ async fn index(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, 
             .map_err(|_| HttpError::for_internal_error("response_error".to_owned()));
     }
     static_response(
-        ha_app_ui::version_asset_links(include_str!("../web/index.html")).replace(
+        ha_app_ui::web_asset!("index.html").replace(
             "<html ",
             if request.context().ingress_peer.is_some() {
                 "<html data-ingress=\"true\" "
@@ -1041,7 +1041,7 @@ struct Login {
 async fn login_page(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {
     ingress(&request)?;
     static_response(
-        ha_app_ui::version_asset_links(include_str!("../web/login.html")),
+        ha_app_ui::web_asset!("login.html"),
         "text/html; charset=utf-8",
     )
 }
@@ -1095,18 +1095,22 @@ async fn asset(
     ingress(&request)?;
     let javascript = "text/javascript; charset=utf-8";
     let css = "text/css; charset=utf-8";
+    let app_cache =
+        ha_app_ui::cache_control_for(env!("HA_APP_ASSET_ID"), request.request.uri().query());
     let kit_cache = ha_app_ui::asset_cache_control(request.request.uri().query());
     match path.into_inner().name.as_str() {
-        "app.js" => static_response(
-            ha_app_ui::version_asset_links(include_str!("../web/app.js")),
+        "app.js" => {
+            static_response_with_cache(ha_app_ui::web_asset!("app.js"), javascript, app_cache)
+        }
+        "app.css" => static_response_with_cache(ha_app_ui::web_asset!("app.css"), css, app_cache),
+        "connections.js" => static_response_with_cache(
+            ha_app_ui::web_asset!("connections.js"),
             javascript,
+            app_cache,
         ),
-        "app.css" => static_response(include_str!("../web/app.css"), css),
-        "connections.js" => static_response(include_str!("../web/connections.js"), javascript),
-        "login.js" => static_response(
-            ha_app_ui::version_asset_links(include_str!("../web/login.js")),
-            javascript,
-        ),
+        "login.js" => {
+            static_response_with_cache(ha_app_ui::web_asset!("login.js"), javascript, app_cache)
+        }
         "shell.js" => static_response_with_cache(ha_app_ui::SCRIPT, javascript, kit_cache),
         "shell.css" => static_response_with_cache(ha_app_ui::STYLESHEET, css, kit_cache),
         _ => Err(fail(

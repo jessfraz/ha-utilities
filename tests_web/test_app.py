@@ -983,6 +983,46 @@ async def test_collections_and_usage_filters_keep_units_and_report_exceptions(
     await expect(page.locator(".list-meta [role=status]")).to_be_focused()
 
 
+async def test_restored_page_resumes_an_interrupted_first_load(
+    utility_page: Page, web_backend: WebBackend
+) -> None:
+    page = utility_page
+    requested = asyncio.Event()
+    release = asyncio.Event()
+    attempts = 0
+
+    async def pause_first(route: Route) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            requested.set()
+            await release.wait()
+            await route.abort()
+        else:
+            await route.continue_()
+
+    await page.route("**/v1/system", pause_first)
+    try:
+        await page.goto(web_backend.origin, wait_until="domcontentloaded")
+        await asyncio.wait_for(requested.wait(), 5)
+        await page.evaluate(
+            "() => window.dispatchEvent(new PageTransitionEvent('pagehide', "
+            "{persisted: true}))"
+        )
+        release.set()
+        await page.evaluate(
+            "() => window.dispatchEvent(new PageTransitionEvent('pageshow', "
+            "{persisted: true}))"
+        )
+        await expect(
+            page.get_by_role("region", name="Saved utility data")
+        ).to_be_visible()
+        assert attempts == 2
+    finally:
+        release.set()
+        await page.unroute("**/v1/system", pause_first)
+
+
 async def test_failed_refresh_preserves_saved_results_and_recovers(
     utility_page: Page, web_backend: WebBackend
 ) -> None:

@@ -902,17 +902,28 @@ dependencies = [
 
 [[package]]
 name = "ha-app-kit-ha"
-version = "0.1.14"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.14#a4fc48ebe946264cf491321327d9b1ad83da35c0"
+version = "0.1.15"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.15#d1342864f97963222864aca4c4f00418c853d129"
+
+[[package]]
+name = "ha-app-kit-runtime"
+version = "0.1.15"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.15#d1342864f97963222864aca4c4f00418c853d129"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "ha-app-ui"
-version = "0.1.14"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.14#a4fc48ebe946264cf491321327d9b1ad83da35c0"
+version = "0.1.15"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.15#d1342864f97963222864aca4c4f00418c853d129"
 
 [[package]]
 name = "ha-utilities"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -921,6 +932,7 @@ dependencies = [
  "dropshot",
  "getrandom 0.4.3",
  "ha-app-kit-ha",
+ "ha-app-kit-runtime",
  "ha-app-ui",
  "http",
  "reqwest",

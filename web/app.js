@@ -1,5 +1,5 @@
 import { createAppNavigation, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
-import { createConnections } from './connections.js';
+import { createConnections } from './connections.js?v=__HA_APP_ASSET_ID__';
 
 const byId = (id) => document.getElementById(id);
 const content = byId('content');
@@ -82,6 +82,8 @@ let connections = [];
 let summary = null;
 let health = null;
 let ready = false;
+let paperReady = false;
+let started = false;
 let sessionExpired = false;
 let generation = 0;
 let viewController = null;
@@ -196,8 +198,15 @@ function defaultSyncDates() {
   from.setDate(Math.min(today.getDate(), lastDay));
   return [dateInputValue(from), dateInputValue(today)];
 }
+function statusBadge(element, tone) {
+  element.className = 'badge kit-status-badge';
+  element.dataset.tone = tone;
+  return element;
+}
 function badge(value, text = label(value)) {
-  return node('span', text, `badge${['complete', 'completed'].includes(value) ? ' good' : ['partial', 'unavailable', 'exception', 'failed', 'interrupted'].includes(value) ? ' attention' : ''}`);
+  const tone = ['complete', 'completed'].includes(value) ? 'success'
+    : ['partial', 'unavailable', 'exception', 'failed', 'interrupted'].includes(value) ? 'warning' : 'neutral';
+  return statusBadge(node('span', text), tone);
 }
 const routeBillId = /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,511}$/;
 const home = { view: 'overview' };
@@ -246,6 +255,8 @@ async function renderRoute(route, opener) {
   const changed = route.view !== view;
   view = route.view;
   if (changed && previous.view === 'paper-bills') content.querySelector('utilities-mail-review')?.remove();
+  if (started && changed && (view === 'paper-bills' || previous.view === 'paper-bills')
+      && (!ready || sessionExpired || loadController)) return load();
   if (ready && view === 'collections' && !accountsFor('collections').length)
     return navigation.go(home, { replace: true });
   const closing = detail.open && !route.id;
@@ -360,7 +371,7 @@ function showError(error, accountId) {
     updateSyncView?.();
     const value = byId('freshness-badge');
     value.textContent = isIngress ? 'Home Assistant session expired' : 'Session expired';
-    value.className = 'badge attention';
+    statusBadge(value, 'warning');
     shell.setStatus(`${isIngress ? 'Home Assistant sign-in' : 'Sign-in'} required · showing saved data`);
     signInAgain.href = `login#${view}`;
     signInAgain.hidden = isIngress;
@@ -421,20 +432,21 @@ function updateFreshness() {
   const imported = importStatus();
   if (imported) {
     value.textContent = 'Imported records';
-    value.className = 'badge';
+    statusBadge(value, 'neutral');
     shell.setStatus(imported);
     return;
   }
   const warnings = accountWarnings();
   if (running.length || warnings.length > 1) {
     value.replaceChildren(
-      ...running.map((job) => node('span', runningSyncDescription(job), 'badge')),
-      ...warnings.map((item) => node('span', `${accountLabel(item.accountId)} · Needs attention`, 'badge attention')),
+      ...running.map((job) => statusBadge(node('span', runningSyncDescription(job)), 'info')),
+      ...warnings.map((item) => statusBadge(node('span', `${accountLabel(item.accountId)} · Needs attention`), 'warning')),
     );
     value.className = 'freshness-badges';
+    delete value.dataset.tone;
   } else {
     value.textContent = warnings.length ? `${accountLabel(warnings[0].accountId)} · Needs attention` : summary?.last_synced_at ? 'Synced' : 'Connected';
-    value.className = `badge${warnings.length ? ' attention' : summary?.last_synced_at ? ' good' : ''}`;
+    statusBadge(value, warnings.length ? 'warning' : summary?.last_synced_at ? 'success' : 'neutral');
   }
   shell.setStatus(running.length ? running.map(runningSyncDescription).join(' ')
     : summary?.last_synced_at ? `Most recent sync ${timestamp(summary.last_synced_at)}` : 'Connected to Utilities');
@@ -443,7 +455,7 @@ function updateFreshness() {
 function markConnectionLost() {
   const value = byId('freshness-badge');
   value.textContent = 'Connection lost';
-  value.className = 'badge attention';
+  statusBadge(value, 'warning');
   shell.setStatus('App connection lost · showing saved data');
 }
 
@@ -455,6 +467,22 @@ async function load() {
   retry.hidden = true;
   showNotice(ready ? 'Refreshing local data…' : 'Connecting to Utilities…');
   try {
+    if (view === 'paper-bills') {
+      const system = await api('v1/system', { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      paperReady = true;
+      sessionExpired = false;
+      signInAgain.hidden = true;
+      shell.setVersion(system.version ?? '');
+      if (!ready) {
+        statusBadge(byId('freshness-badge'), 'neutral').textContent = 'Connected';
+        shell.setStatus('Connected to Utilities');
+      }
+      showNotice('');
+      await renderView();
+      content.querySelector('utilities-mail-review')?.retry?.();
+      return;
+    }
     const [system, nextHealth, nextSummary, nextAccounts, nextProviders, nextConnections, nextJobs] = await Promise.all([
       api('v1/system', { signal: controller.signal }), api('health', { signal: controller.signal }),
       api('v1/summary', { signal: controller.signal }),
@@ -473,6 +501,7 @@ async function load() {
     updateSyncView?.();
     if (!Array.isArray(summary.coverage) || !Array.isArray(health.coverage)) throw new ApiError(502);
     ready = true;
+    paperReady = true;
     signInAgain.hidden = true;
     shell.setVersion(system.version ?? '');
     updateFreshness();
@@ -482,12 +511,18 @@ async function load() {
     content.querySelector('utilities-mail-review')?.retry?.();
     pollSync();
   } catch (error) {
-    if (error.name !== 'AbortError' && ready && !(error instanceof ApiError && [401, 403].includes(error.status))) markConnectionLost();
+    if (controller.signal.aborted) return;
+    const denied = error instanceof ApiError && [401, 403].includes(error.status);
+    if (denied) paperReady = false;
+    if (ready && !denied) markConnectionLost();
     showError(error);
-    if (!ready) content.replaceChildren(empty('Utilities is not available', 'Check the app connection, then try again. Provider data has not been changed.'));
+    if (!ready || (view === 'paper-bills' && denied)) content.replaceChildren(empty('Utilities is not available', 'Check the app connection, then try again. Provider data has not been changed.'));
   } finally {
-    if (loadController === controller) refresh.disabled = false;
-    if (!ready) content.setAttribute('aria-busy', 'false');
+    if (loadController === controller) {
+      loadController = null;
+      refresh.disabled = false;
+      if (!ready) content.setAttribute('aria-busy', 'false');
+    }
   }
 }
 
@@ -552,7 +587,7 @@ function coveragePanel(items) {
     const row = node('tr');
     const status = cell();
     if (item.reason === 'not_synced') {
-      status.append(node('span', 'Awaiting first sync', 'badge'));
+      status.append(badge('awaiting', 'Awaiting first sync'));
     } else {
       status.append(badge(item.state, item.reason === 'document_import' ? 'Imported documents' : label(item.state)));
       if (item.reason) status.append(node('small', reasonLabels[item.reason] ?? 'The provider reported a coverage limitation. Check provider configuration and try syncing again.'));
@@ -583,7 +618,7 @@ async function renderView() {
   byId('page-title').textContent = views[view][0];
   byId('page-description').textContent = views[view][1];
   document.title = `${views[view][0]} · Utilities`;
-  if (!ready) return;
+  if (view === 'paper-bills' ? !paperReady : !ready) return;
   content.setAttribute('aria-busy', 'true');
   retry.hidden = true;
   showNotice('');
@@ -1596,6 +1631,10 @@ detail.addEventListener('cancel', (event) => { event.preventDefault(); closeBill
 window.addEventListener('pagehide', () => {
   clearTimeout(syncTimer); syncPollController?.abort(); viewController?.abort(); detailController?.abort(); loadController?.abort();
 });
+window.addEventListener('pageshow', event => {
+  if (event.persisted) void load();
+});
 updateRouteLinks();
 navigation.start();
+started = true;
 load();
