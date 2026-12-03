@@ -8,7 +8,6 @@ from calendar import monthrange
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
@@ -24,7 +23,7 @@ from playwright.async_api import (
 )
 from pytest_aiohttp.plugin import AiohttpServer
 
-from tests_web.conftest import ROOT, TOKEN, WebBackend
+from tests_web.conftest import ROOT, TOKEN, WebBackend, capture_asset_hashes
 
 ONBOARD_LINK = "https://bayou.energy/companies/12345/onboard/fictional-signin_Token"
 LEGACY_LINK = "https://bayou.energy/companies/12345/sign_up?key=fictional-private-link"
@@ -608,22 +607,8 @@ async def test_opening_saved_connection_refreshes_stale_authentication(
                 locale="en-US",
                 timezone_id="UTC",
             )
-            await sign_in(page, fixture)
-            hashes = {}
-            for name in ("app.js", "app.css", "connections.js"):
-                response = await page.request.get(
-                    f"{fixture.backend.origin}/assets/{name}"
-                )
-                assert response.status == 200
-                content = await response.body()
-                assert content == await asyncio.to_thread(
-                    (ROOT / "web" / name).read_bytes
-                )
-                hashes[name] = sha256(content).hexdigest()
-            await asyncio.to_thread(
-                (tmp_path / f"assets-{device}.json").write_text,
-                json.dumps(hashes, indent=2) + "\n",
-            )
+            async with capture_asset_hashes(page, tmp_path / f"assets-{device}.json"):
+                await sign_in(page, fixture)
             await start_connection(page, fixture.provider)
             dialog = page.get_by_role("dialog")
 

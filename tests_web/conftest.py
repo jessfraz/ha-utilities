@@ -10,11 +10,19 @@ import sqlite3
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from aiohttp import ClientError, ClientSession
-from playwright.async_api import Browser, BrowserContext, Page, async_playwright
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    Page,
+    Response,
+    async_playwright,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = "fictional-utilities-browser-token-not-a-real-credential"
@@ -273,4 +281,36 @@ async def authenticate(context: BrowserContext, web_backend: WebBackend) -> None
                 "sameSite": "Strict",
             }
         ]
+    )
+
+
+@asynccontextmanager
+async def capture_asset_hashes(page: Page, file: Path) -> AsyncGenerator[None]:
+    """Record the assets used by the screenshot, including versioned Kit responses."""
+    kit = {"shell.js", "shell.css"}
+    names = {"app.js", "app.css", "connections.js"} | kit
+    assets: dict[str, Response] = {}
+
+    def collect(response: Response) -> None:
+        directory, _, name = urlsplit(response.url).path.rpartition("/")
+        if directory.endswith("/assets") and name in names:
+            assets[name] = response
+
+    page.on("response", collect)
+    try:
+        yield
+    finally:
+        page.remove_listener("response", collect)
+
+    assert assets.keys() == names
+    versions = {urlsplit(assets[name].url).query for name in kit}
+    assert len(versions) == 1 and next(iter(versions)).startswith("v=")
+    hashes = {}
+    for name, response in assets.items():
+        assert response.ok, response.url
+        cache = "private, max-age=31536000, immutable" if name in kit else "no-store"
+        assert response.headers.get("cache-control") == cache, response.url
+        hashes[name] = sha256(await response.body()).hexdigest()
+    await asyncio.to_thread(
+        file.write_text, json.dumps(hashes, indent=2, sort_keys=True) + "\n"
     )
