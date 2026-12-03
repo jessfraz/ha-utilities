@@ -1,14 +1,12 @@
 """Connection-scoped sync controls and fictional device captures."""
 
 import asyncio
-import json
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
 from playwright.async_api import Page, async_playwright, expect
 
-from tests_web.conftest import ROOT, TOKEN, WebBackend
+from tests_web.conftest import TOKEN, WebBackend, capture_asset_hashes
 from tests_web.test_app import open_app, open_connection_settings
 from tests_web.test_connections import (
     ConnectionBackend,
@@ -31,17 +29,6 @@ async def capture(page: Page, file: Path) -> None:
     await page.screenshot(
         path=str(file), full_page=await page.get_by_role("dialog").count() == 0
     )
-
-
-async def verify_native_assets(page: Page, backend: WebBackend, file: Path) -> None:
-    hashes = {}
-    for name in ("app.js", "app.css", "connections.js"):
-        response = await page.request.get(f"{backend.origin}/assets/{name}")
-        assert response.status == 200
-        data = await response.body()
-        assert data == await asyncio.to_thread((ROOT / "web" / name).read_bytes)
-        hashes[name] = sha256(data).hexdigest()
-    await asyncio.to_thread(file.write_text, json.dumps(hashes, indent=2) + "\n")
 
 
 @pytest.mark.parametrize("web_backend", ["account_cards"], indirect=True)
@@ -75,8 +62,8 @@ async def test_every_tab_and_unconfigured_connection_settings(
                     }
                 ]
             )
-            await open_app(page, web_backend)
-            await verify_native_assets(page, web_backend, tmp_path / "assets.json")
+            async with capture_asset_hashes(page, tmp_path / "assets.json"):
+                await open_app(page, web_backend)
             for title, filename in (
                 ("Overview", "overview"),
                 ("Bills", "bills"),
@@ -148,8 +135,8 @@ async def test_connection_setup_and_saved_sync_states(
                 locale="en-US",
                 timezone_id="UTC",
             )
-            await sign_in(page, fixture)
-            await verify_native_assets(page, fixture.backend, tmp_path / "assets.json")
+            async with capture_asset_hashes(page, tmp_path / "assets.json"):
+                await sign_in(page, fixture)
             await start_connection(
                 page, fixture.provider, tmp_path / f"{device}-connect.png"
             )
