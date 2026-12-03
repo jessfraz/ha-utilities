@@ -902,13 +902,13 @@ dependencies = [
 
 [[package]]
 name = "ha-app-kit-ha"
-version = "0.1.16"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.16#588ff59acefacb3f7d83989f5e94862d37fb903b"
+version = "0.1.17"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.17#364ab201235e015435e0469ea5a03d9393366ae1"
 
 [[package]]
 name = "ha-app-kit-runtime"
-version = "0.1.16"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.16#588ff59acefacb3f7d83989f5e94862d37fb903b"
+version = "0.1.17"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.17#364ab201235e015435e0469ea5a03d9393366ae1"
 dependencies = [
  "reqwest",
  "serde",
@@ -918,8 +918,8 @@ dependencies = [
 
 [[package]]
 name = "ha-app-ui"
-version = "0.1.16"
-source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.16#588ff59acefacb3f7d83989f5e94862d37fb903b"
+version = "0.1.17"
+source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.17#364ab201235e015435e0469ea5a03d9393366ae1"
 
 [[package]]
 name = "ha-mail-reference"
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "ha-utilities"
-version = "0.1.28"
+version = "0.1.29"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
