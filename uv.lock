@@ -2618,7 +2618,7 @@ wheels = [
 
 [[package]]
 name = "utilities-home-assistant"
-version = "0.1.31"
+version = "0.1.32"
 source = { virtual = "." }
 
 [package.dev-dependencies]
