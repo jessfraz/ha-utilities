@@ -1,3 +1,8 @@
+# 0.1.33
+
+- Use the shared tab resize handling so the selected utility stays visible after
+  rotating the screen.
+
 # 0.1.32
 
 - Show connection warnings beside the affected account and keep pickup
