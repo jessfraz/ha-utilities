@@ -4,7 +4,6 @@ import { createConnections } from './connections.js?v=__HA_APP_ASSET_ID__';
 const byId = (id) => document.getElementById(id);
 const content = byId('content');
 const viewSwitch = document.querySelector('.view-switch');
-new ResizeObserver(() => revealCurrentView(viewSwitch)).observe(viewSwitch);
 const notice = byId('notice');
 const errorNotice = byId('error');
 const signInAgain = byId('sign-in-again');
