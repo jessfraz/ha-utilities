@@ -1,3 +1,9 @@
+# 0.1.32
+
+- Show connection warnings beside the affected account and keep pickup
+  exceptions on their rows. On phones, summarize the filters until they are
+  needed.
+
 # 0.1.31
 
 - Use shared status colors for bills and connections, with provider metadata in

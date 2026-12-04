@@ -1,5 +1,5 @@
 name: Utilities
-version: "0.1.31"
+version: "0.1.32"
 slug: utilities
 description: Read-only utility bills, collections, and meter usage
 url: https://github.com/jessfraz/ha-utilities
