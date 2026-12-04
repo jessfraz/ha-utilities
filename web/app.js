@@ -1,4 +1,4 @@
-import { createAppNavigation, createMetricGroup, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
+import { createAppNavigation, createMetricGroup, createStatusBadge, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
 import { createConnections } from './connections.js?v=__HA_APP_ASSET_ID__';
 
 const byId = (id) => document.getElementById(id);
@@ -148,7 +148,7 @@ function accountBadge(id) {
   const identity = account ? companyKey(account) : id;
   let hash = 2166136261;
   for (const character of identity) hash = Math.imul(hash ^ character.codePointAt(0), 16777619) >>> 0;
-  return node('span', accountName(id), `badge account-badge account-color-${hash % 6}`);
+  return node('span', accountName(id), `account-badge account-color-${hash % 6}`);
 }
 function accountCell(id) {
   const result = cell();
@@ -198,15 +198,10 @@ function defaultSyncDates() {
   from.setDate(Math.min(today.getDate(), lastDay));
   return [dateInputValue(from), dateInputValue(today)];
 }
-function statusBadge(element, tone) {
-  element.className = 'badge kit-status-badge';
-  element.dataset.tone = tone;
-  return element;
-}
 function badge(value, text = label(value)) {
   const tone = ['complete', 'completed'].includes(value) ? 'success'
     : ['partial', 'unavailable', 'exception', 'failed', 'interrupted'].includes(value) ? 'warning' : 'neutral';
-  return statusBadge(node('span', text), tone);
+  return createStatusBadge(text, tone);
 }
 const routeBillId = /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,511}$/;
 const home = { view: 'overview' };
@@ -370,8 +365,7 @@ function showError(error, accountId) {
     sessionExpired = true;
     updateSyncView?.();
     const value = byId('freshness-badge');
-    value.textContent = isIngress ? 'Home Assistant session expired' : 'Session expired';
-    statusBadge(value, 'warning');
+    value.replaceChildren(createStatusBadge(isIngress ? 'Home Assistant session expired' : 'Session expired', 'warning'));
     shell.setStatus(`${isIngress ? 'Home Assistant sign-in' : 'Sign-in'} required · showing saved data`);
     signInAgain.href = `login#${view}`;
     signInAgain.hidden = isIngress;
@@ -431,22 +425,21 @@ function updateFreshness() {
   const running = syncJobs.filter((job) => job.state === 'running');
   const imported = importStatus();
   if (imported) {
-    value.textContent = 'Imported records';
-    statusBadge(value, 'neutral');
+    value.replaceChildren(createStatusBadge('Imported records'));
     shell.setStatus(imported);
     return;
   }
   const warnings = accountWarnings();
   if (running.length || warnings.length > 1) {
     value.replaceChildren(
-      ...running.map((job) => statusBadge(node('span', runningSyncDescription(job)), 'info')),
-      ...warnings.map((item) => statusBadge(node('span', `${accountLabel(item.accountId)} · Needs attention`), 'warning')),
+      ...running.map((job) => createStatusBadge(runningSyncDescription(job), 'info')),
+      ...warnings.map((item) => createStatusBadge(`${accountLabel(item.accountId)} · Needs attention`, 'warning')),
     );
-    value.className = 'freshness-badges';
-    delete value.dataset.tone;
   } else {
-    value.textContent = warnings.length ? `${accountLabel(warnings[0].accountId)} · Needs attention` : summary?.last_synced_at ? 'Synced' : 'Connected';
-    statusBadge(value, warnings.length ? 'warning' : summary?.last_synced_at ? 'success' : 'neutral');
+    const badge = warnings.length
+      ? createStatusBadge(`${accountLabel(warnings[0].accountId)} · Needs attention`, 'warning')
+      : summary?.last_synced_at ? createStatusBadge('Synced', 'success') : createStatusBadge('Connected');
+    value.replaceChildren(badge);
   }
   shell.setStatus(running.length ? running.map(runningSyncDescription).join(' ')
     : summary?.last_synced_at ? `Most recent sync ${timestamp(summary.last_synced_at)}` : 'Connected to Utilities');
@@ -454,8 +447,7 @@ function updateFreshness() {
 
 function markConnectionLost() {
   const value = byId('freshness-badge');
-  value.textContent = 'Connection lost';
-  statusBadge(value, 'warning');
+  value.replaceChildren(createStatusBadge('Connection lost', 'warning'));
   shell.setStatus('App connection lost · showing saved data');
 }
 
@@ -475,7 +467,7 @@ async function load() {
       signInAgain.hidden = true;
       shell.setVersion(system.version ?? '');
       if (!ready) {
-        statusBadge(byId('freshness-badge'), 'neutral').textContent = 'Connected';
+        byId('freshness-badge').replaceChildren(createStatusBadge('Connected'));
         shell.setStatus('Connected to Utilities');
       }
       showNotice('');
@@ -1336,12 +1328,12 @@ function renderSettings() {
           : 'A WM-issued token and ClientId are required. Residential eligibility and API pricing must be confirmed with WM.';
       card.append(heading, node('p', description));
     } else {
-      heading.append(badge('complete', 'Document imports'));
+      heading.append(createStatusBadge('Document imports'));
       card.append(heading);
     }
     const capabilities = node('div', undefined, 'capabilities');
     capabilities.setAttribute('aria-label', 'Supported data');
-    for (const capability of provider.capabilities) capabilities.append(node('span', label(capability)));
+    for (const capability of provider.capabilities) capabilities.append(createStatusBadge(label(capability)));
     card.append(capabilities);
     providerGrid.append(card);
   }
@@ -1370,10 +1362,10 @@ function renderSettings() {
       categories.setAttribute('role', 'group');
       categories.setAttribute('aria-label', 'Data source and service categories');
       for (const source of account.sources) {
-        if (source !== account.company) categories.append(node('span', source, 'badge'));
+        if (source !== account.company) categories.append(createStatusBadge(source));
       }
       for (const kind of new Set(account.services.map((service) => service.kind))) {
-        categories.append(node('span', label(kind), 'badge'));
+        categories.append(createStatusBadge(label(kind)));
       }
       card.append(categories);
       if (!account.services.length) card.append(node('p', 'No services connected.'));
@@ -1451,7 +1443,7 @@ function renderConnectionDetails({ accountIds, connectionId, available, connecti
     heading.append(node('h3', bound.length > 1 ? `Account ${index + 1}` : 'Sync'));
     const services = node('div', undefined, 'capabilities');
     services.setAttribute('aria-label', 'Selected services');
-    for (const kind of new Set(account.services.map((service) => service.kind))) services.append(node('span', label(kind), 'badge'));
+    for (const kind of new Set(account.services.map((service) => service.kind))) services.append(createStatusBadge(label(kind)));
     heading.append(services);
     const form = syncForm(account, available, connectionState);
     forms.push(form);

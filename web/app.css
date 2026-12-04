@@ -16,8 +16,7 @@ p { line-height: 1.55; }
 #error { margin: 0 0 12px; }
 #notice:empty, #error:empty { margin: 0; padding: 0; border: 0; }
 #retry { margin-bottom: 20px; }
-.badge:where(:not(.kit-status-badge)) { display: inline-flex; align-items: center; flex-shrink: 0; border: 1px solid var(--line); padding: 5px 9px; border-radius: 4px; font-size: 11px; font-weight: 570; line-height: 1.35; background: var(--soft); }
-.account-badge { --account-hue: 220; max-width: 100%; color: color-mix(in srgb, hsl(var(--account-hue) 65% 45%) 45%, var(--ink)); background: color-mix(in srgb, hsl(var(--account-hue) 65% 45%) 10%, var(--paper)); border-color: color-mix(in srgb, hsl(var(--account-hue) 65% 45%) 25%, var(--line)); }
+.account-badge { display: inline-flex; align-items: center; flex-shrink: 0; border: 1px solid; padding: 5px 9px; border-radius: 4px; font-size: 11px; font-weight: 570; line-height: 1.35; --account-hue: 220; max-width: 100%; color: color-mix(in srgb, hsl(var(--account-hue) 65% 45%) 45%, var(--ink)); background: color-mix(in srgb, hsl(var(--account-hue) 65% 45%) 10%, var(--paper)); border-color: color-mix(in srgb, hsl(var(--account-hue) 65% 45%) 25%, var(--line)); }
 .account-color-1 { --account-hue: 270; }
 .account-color-2 { --account-hue: 180; }
 .account-color-3 { --account-hue: 40; }
@@ -25,13 +24,13 @@ p { line-height: 1.55; }
 .account-color-5 { --account-hue: 330; }
 .metrics { margin-bottom: var(--space-6); }
 .freshness { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; padding: 20px; margin-bottom: 24px; border-left: 3px solid var(--line); border-radius: 0 6px 6px 0; background: var(--soft); }
-.freshness.attention { border-left-color: var(--warning); }
+.freshness.attention { border-left-color: var(--kit-warning-line); }
 .freshness p { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
 .freshness strong { font-size: 14px; font-weight: 600; }
 .freshness-accounts { display: grid; gap: 12px; }
 #freshness-badge { max-width: 100%; overflow-wrap: anywhere; }
 .freshness-badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; min-width: 0; }
-.freshness-badges .badge { max-width: 100%; }
+.freshness-badges .kit-status-badge { max-width: 100%; }
 .two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-bottom: 24px; }
 .two-column > :only-child { grid-column: 1 / -1; }
 .panel { min-width: 0; border: 1px solid var(--line); border-radius: var(--surface-radius); background: var(--paper); overflow: hidden; }
@@ -88,7 +87,7 @@ td.numeric, th.numeric { text-align: right; font-variant-numeric: tabular-nums; 
 .provider-grid p { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
 .provider-grid .section-heading { padding: 0; border: 0; align-items: start; }
 .capabilities { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-.capabilities span { font-size: 11px; padding: 4px 7px; border-radius: 4px; background: var(--soft); color: var(--muted); }
+.capabilities .kit-status-badge { font-size: 12px; }
 .account-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .account-grid article { border: 1px solid var(--line); border-radius: 6px; padding: 16px; }
 .account-grid p { margin: 0; font-size: 12px; color: var(--muted); }
@@ -98,7 +97,7 @@ td.numeric, th.numeric { text-align: right; font-variant-numeric: tabular-nums; 
 .sync-status { margin: 16px 0 0; font-size: 13px; }
 .sync-status:empty { display: none; }
 .connection-summary { display: flex; align-items: center; gap: 8px; margin-bottom: 20px; }
-.connection-summary .connection-status { margin: 0; padding: 5px 9px; border-radius: 4px; font-size: 12px !important; letter-spacing: 0; background: var(--soft); color: var(--muted); }
+.connection-summary .kit-status-badge { font-size: 12px; }
 .connection-details > p { margin: 0 0 20px; }
 .connection-account { min-width: 0; padding: 16px; border: 1px solid var(--line); border-radius: var(--surface-radius); }
 .connection-account + .connection-account { margin-top: 16px; }
@@ -189,7 +188,7 @@ dialog > .connection-body { padding-top: 24px; }
 .connection-steps li { border-bottom: 2px solid var(--line); padding-bottom: 8px; }
 .connection-steps .complete { border-color: var(--ink); color: var(--ink); }
 .connection-steps [aria-current] { border-color: var(--focus); color: var(--ink); font-weight: 600; }
-.connection-status { font-size: 20px !important; letter-spacing: -.025em; font-weight: 600; margin: 0 0 8px; }
+.connection-body > .connection-status { font-size: 20px; letter-spacing: -.025em; font-weight: 600; margin: 0 0 8px; }
 .connection-note { color: var(--muted); font-size: 13px; }
 .connection-link { margin: 24px 0; }
 .connection-primary { display: inline-flex; justify-content: center; align-items: center; min-height: 44px; padding: 12px 16px; border-radius: var(--control-radius); background: var(--ink); color: var(--paper); font-size: 14px; font-weight: 600; text-decoration: none; }
