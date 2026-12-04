@@ -31,7 +31,7 @@ async def test_default_collections_include_recent_exceptions(
     await open_app(page, web_backend)
     await page.get_by_role("link", name="Trash collections", exact=True).click()
     await expect(
-        page.locator(".data-table tbody .badge").filter(
+        page.locator(".data-table tbody .kit-status-badge").filter(
             has_text=re.compile("^Exception$")
         )
     ).to_be_visible()

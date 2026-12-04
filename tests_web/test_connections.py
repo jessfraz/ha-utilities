@@ -246,6 +246,8 @@ async def start_connection(
         ).to_be_visible()
     await page.get_by_role("button", name="Connect utility", exact=True).click()
     dialog = page.get_by_role("dialog", name="Connect utility", exact=True)
+    credential = dialog.get_by_text("API key configured", exact=True)
+    await expect(credential).to_have_attribute("data-tone", "success")
     await dialog.get_by_label("Utility", exact=True).select_option("speculoos_power")
     await expect(dialog.get_by_label("Display name (optional)")).to_have_count(0)
     if screenshot is not None:

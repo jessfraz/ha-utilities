@@ -1,3 +1,5 @@
+import { createStatusBadge } from './shell.js?v=__HA_KIT_ASSET_ID__';
+
 // Hosted authorization stays with Bayou. Only durable connection status is kept here.
 function openBayouTab() {
   let tab;
@@ -160,15 +162,17 @@ export function createConnections({ api, node, providers, updated, details, onEr
       if (step < 3 && index === step) item.setAttribute('aria-current', 'step');
       steps.append(item);
     });
-    const status = node('p', next.state === 'connected' ? 'Accounts linked' : stateNames[next.state] ?? 'Checking connection', 'connection-status');
-    status.setAttribute('role', 'status');
-    const description = node('p', 'Bayou', 'muted');
     if (next.state === 'connected') {
       const summary = node('div', undefined, 'connection-summary');
-      summary.append(status, node('span', 'Bayou', 'badge'));
+      const status = createStatusBadge('Accounts linked', 'success');
+      status.classList.add('connection-status');
+      status.setAttribute('role', 'status');
+      summary.append(status, createStatusBadge('Bayou'));
       body.replaceChildren(summary);
     } else {
-      body.replaceChildren(status, description);
+      const status = node('p', stateNames[next.state] ?? 'Checking connection', 'connection-status');
+      status.setAttribute('role', 'status');
+      body.replaceChildren(status, node('p', 'Bayou', 'muted'));
       if (!next.linked_account_ids.length && next.state !== 'unavailable') body.prepend(steps);
     }
     if (next.issue) body.append(node('p', issues[next.issue] ?? 'Check the connection status before continuing.', 'connection-note'));
@@ -283,7 +287,7 @@ export function createConnections({ api, node, providers, updated, details, onEr
     const form = node('form', undefined, 'connection-start-form');
     form.id = 'connection-start';
     const provider = node('div', undefined, 'connection-provider');
-    provider.append(node('strong', 'Bayou'), node('span', 'API key configured', 'badge good'));
+    provider.append(node('strong', 'Bayou'), createStatusBadge('API key configured', 'success'));
     form.append(provider, node('p', 'Connect electricity or gas using your utility’s own sign-in, hosted by Bayou.', 'muted'));
     const utilityLabel = node('div', undefined, 'form-field');
     const utility = node('select');

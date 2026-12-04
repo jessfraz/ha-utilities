@@ -123,14 +123,14 @@ async def test_settings_show_sources_categories_and_collapsed_diagnostics(
     await expect(
         electricity.get_by_role(
             "group", name="Data source and service categories"
-        ).locator(".badge")
+        ).locator(".kit-status-badge")
     ).to_have_text(["Bayou", "Electricity"])
     await expect(electricity.locator("li")).to_have_count(0)
     water = cards.filter(has=page.get_by_role("heading", name="LVMWD", exact=True))
     await expect(water.get_by_text("Manual import", exact=True)).to_have_count(1)
     await expect(
         water.get_by_role("group", name="Data source and service categories").locator(
-            ".badge"
+            ".kit-status-badge"
         )
     ).to_have_text(["Manual import", "Water"])
     await expect(water.locator("li")).to_have_count(0)
@@ -162,7 +162,7 @@ async def test_settings_show_sources_categories_and_collapsed_diagnostics(
     await expect(
         internet.get_by_role(
             "group", name="Data source and service categories"
-        ).locator(".badge")
+        ).locator(".kit-status-badge")
     ).to_have_text(["Manual import", "Internet"])
     await expect(internet.get_by_text("Starlink", exact=True)).to_have_count(1)
     await expect(internet.get_by_text("Fixed dish", exact=True)).to_be_hidden()
@@ -182,7 +182,7 @@ async def test_settings_show_sources_categories_and_collapsed_diagnostics(
     await assert_horizontal_visibility(
         page, page.get_by_role("link", name="Settings", exact=True)
     )
-    await expect(page.locator("#freshness-badge .badge")).to_have_text(
+    await expect(page.locator("#freshness-badge .kit-status-badge")).to_have_text(
         [
             "Speculoos Power · Needs attention",
             "Waste Management · Needs attention",
@@ -643,7 +643,9 @@ async def test_imported_vendor_bills_include_construction_across_pages(
         has=page.get_by_role("heading", name="Spectrum", exact=True)
     )
     await expect(card).to_have_count(1)
-    await expect(card.locator(".badge")).to_have_text(["Manual import", "Internet"])
+    await expect(card.locator(".kit-status-badge")).to_have_text(
+        ["Manual import", "Internet"]
+    )
     for name in ("Home internet", "Construction account"):
         await expect(page.get_by_role("heading", name=name, exact=True)).to_have_count(
             0
@@ -955,7 +957,7 @@ async def test_collections_and_usage_filters_keep_units_and_report_exceptions(
     )
     await page.get_by_role("button", name="Apply filters", exact=True).click()
     await expect(
-        page.locator(".data-table tbody .badge").filter(
+        page.locator(".data-table tbody .kit-status-badge").filter(
             has_text=re.compile("^Exception$")
         )
     ).to_be_visible()
