@@ -179,15 +179,13 @@ async def test_settings_show_sources_categories_and_collapsed_diagnostics(
     await expect(page.get_by_label("Utility providers")).to_be_hidden()
     await expect(page.get_by_role("heading", name="Data coverage")).to_be_hidden()
     await page.set_viewport_size({"width": 390, "height": 844})
-    await assert_horizontal_visibility(
-        page, page.get_by_role("link", name="Settings", exact=True)
-    )
-    await expect(page.locator("#freshness-badge .kit-status-badge")).to_have_text(
-        [
-            "Speculoos Power · Needs attention",
-            "Waste Management · Needs attention",
-        ]
-    )
+    await expect(
+        page.get_by_role("link", name="Settings", exact=True)
+    ).to_be_in_viewport(ratio=0.99)
+    await expect(page.locator("#freshness-badge")).to_be_empty()
+    for company in ("Speculoos Power", "Waste Management"):
+        card = cards.filter(has=page.get_by_role("heading", name=company, exact=True))
+        await expect(card).to_contain_text("Provider credentials are not configured.")
     await page.screenshot(path=str(tmp_path / "settings-mobile.png"), full_page=True)
     assert await page.evaluate(
         "document.documentElement.scrollWidth <= window.innerWidth"
@@ -628,6 +626,7 @@ async def test_imported_vendor_bills_include_construction_across_pages(
     ).to_be_focused()
     await expect(dialog.get_by_text("Date unavailable", exact=True)).to_be_visible()
     await page.keyboard.press("Escape")
+    await page.get_by_role("button", name=re.compile(r"^Filters")).click()
     await filters.get_by_label("Account or vendor").select_option(
         "import_provider:spectrum"
     )
@@ -833,7 +832,9 @@ async def test_sync_poll_preserves_other_account_warnings(
     await page.clock.install()
     await open_app(page, web_backend)
     status = page.locator("#freshness-badge")
-    await expect(status).to_contain_text("Bayou · Needs attention")
+    await expect(status).to_be_empty()
+    freshness = page.get_by_role("region", name="Account freshness", exact=True)
+    await expect(freshness).to_contain_text("Bayou")
 
     def set_sync_state(state: str) -> None:
         with sqlite3.connect(web_backend.database) as database:
@@ -845,15 +846,13 @@ async def test_sync_poll_preserves_other_account_warnings(
     await asyncio.to_thread(set_sync_state, "running")
     await page.clock.fast_forward(15000)
     await expect(status).to_contain_text("Syncing Bayou…")
-    await expect(status).to_contain_text("Waste Management · Needs attention")
-    await expect(status).not_to_contain_text("Bayou · Needs attention")
-    freshness = page.get_by_role("region", name="Account freshness", exact=True)
+    await expect(status).not_to_contain_text("Waste Management")
     await expect(freshness).not_to_contain_text("Bayou")
     await expect(freshness).to_contain_text("Waste Management")
     await asyncio.to_thread(set_sync_state, "partial")
     await page.clock.fast_forward(1500)
     await expect(status).not_to_contain_text("Syncing")
-    await expect(status).to_contain_text("Bayou · Needs attention")
+    await expect(freshness).to_contain_text("Bayou")
     await expect(page.locator(".sync-status")).to_have_count(0)
 
 
@@ -881,7 +880,7 @@ async def test_sync_warnings_name_the_affected_provider_and_account(
     await asyncio.to_thread(seed_history)
     page = utility_page
     await open_app(page, web_backend)
-    await expect(page.locator("#freshness-badge")).to_contain_text("Bayou")
+    await expect(page.locator("#freshness-badge")).to_be_empty()
     freshness = page.get_by_role("region", name="Account freshness", exact=True)
     await expect(freshness).to_contain_text("Bayou")
     await expect(freshness).to_contain_text("No successful sync yet.")
@@ -942,6 +941,35 @@ async def test_sync_warnings_name_the_affected_provider_and_account(
     await expect(dialog.locator(".sync-status")).not_to_contain_text("Waste Management")
     await page.set_viewport_size({"width": 390, "height": 844})
     assert not await page.evaluate("document.documentElement.scrollWidth > innerWidth")
+
+
+async def test_phone_collections_prioritize_pickups_and_preserve_active_filters(
+    utility_page: Page, web_backend: WebBackend
+) -> None:
+    page = utility_page
+    await page.set_viewport_size({"width": 390, "height": 844})
+    await open_app(page, web_backend)
+    await page.get_by_role("link", name="Trash collections").click()
+    await expect(page.locator("#freshness-badge")).to_be_empty()
+    await expect(page.get_by_text("Exception", exact=True).first).to_be_visible()
+    filters = page.get_by_role("button", name=re.compile(r"^Filters"))
+    await expect(filters).to_have_attribute("aria-expanded", "false")
+    service = page.get_by_label("Service", exact=True)
+    await expect(service).to_be_hidden()
+    await filters.press("Enter")
+    await expect(service).to_be_visible()
+    await service.select_option(index=1)
+    await page.get_by_role("button", name="Apply filters", exact=True).click()
+    await expect(filters).to_have_attribute("aria-expanded", "false")
+    await expect(filters).not_to_contain_text("All services")
+    await expect(filters).to_be_focused()
+    await page.set_viewport_size({"width": 1440, "height": 900})
+    await expect(filters).to_be_hidden()
+    await expect(service).to_be_visible()
+    await service.focus()
+    await page.set_viewport_size({"width": 390, "height": 844})
+    await expect(filters).to_have_attribute("aria-expanded", "true")
+    await expect(service).to_be_focused()
 
 
 async def test_collections_and_usage_filters_keep_units_and_report_exceptions(

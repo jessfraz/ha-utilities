@@ -1,8 +1,10 @@
-import { createAppNavigation, createMetricGroup, createStatusBadge, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
+import { createAppNavigation, createMetricGroup, createStatusBadge, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, revealCurrentView, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
 import { createConnections } from './connections.js?v=__HA_APP_ASSET_ID__';
 
 const byId = (id) => document.getElementById(id);
 const content = byId('content');
+const viewSwitch = document.querySelector('.view-switch');
+new ResizeObserver(() => revealCurrentView(viewSwitch)).observe(viewSwitch);
 const notice = byId('notice');
 const errorNotice = byId('error');
 const signInAgain = byId('sign-in-again');
@@ -429,18 +431,8 @@ function updateFreshness() {
     shell.setStatus(imported);
     return;
   }
-  const warnings = accountWarnings();
-  if (running.length || warnings.length > 1) {
-    value.replaceChildren(
-      ...running.map((job) => createStatusBadge(runningSyncDescription(job), 'info')),
-      ...warnings.map((item) => createStatusBadge(`${accountLabel(item.accountId)} · Needs attention`, 'warning')),
-    );
-  } else {
-    const badge = warnings.length
-      ? createStatusBadge(`${accountLabel(warnings[0].accountId)} · Needs attention`, 'warning')
-      : summary?.last_synced_at ? createStatusBadge('Synced', 'success') : createStatusBadge('Connected');
-    value.replaceChildren(badge);
-  }
+  value.replaceChildren(...running.map((job) => createStatusBadge(runningSyncDescription(job), 'info')));
+  if (view === 'settings') updateAccountNotes(content);
   shell.setStatus(running.length ? running.map(runningSyncDescription).join(' ')
     : summary?.last_synced_at ? `Most recent sync ${timestamp(summary.last_synced_at)}` : 'Connected to Utilities');
 }
@@ -607,6 +599,7 @@ async function renderView() {
     if (link.dataset.view === view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
+  revealCurrentView(viewSwitch);
   byId('page-title').textContent = views[view][0];
   byId('page-description').textContent = views[view][1];
   document.title = `${views[view][0]} · Utilities`;
@@ -951,8 +944,11 @@ function setDateValidity(from, to) {
   to.setCustomValidity(from.value && to.value && from.value > to.value ? 'End date must be on or after start date.' : '');
 }
 
-function filterForm(type, state, onSubmit) {
+const phoneFilters = window.matchMedia('(max-width: 600px)');
+
+function filterForm(type, state, signal, onSubmit) {
   const form = node('form', undefined, 'toolbar');
+  form.id = `filters-${type}`;
   form.setAttribute('aria-label', `Filter ${type}`);
   const matchingAccounts = accountsFor(type);
   const vendors = type === 'bills' ? importedVendors(matchingAccounts) : new Map();
@@ -971,7 +967,9 @@ function filterForm(type, state, onSubmit) {
   form.append(account.field);
   let service = null;
   if (type !== 'bills') {
-    service = selectField('Service', 'service', serviceOptions(state.filters.account, type), state.filters.service);
+    const options = serviceOptions(state.filters.account, type);
+    if (!options.some(([id]) => id === state.filters.service)) state.filters.service = '';
+    service = selectField('Service', 'service', options, state.filters.service);
     form.append(service.field);
   }
   const from = dateField('From', 'from', state.filters.from);
@@ -979,6 +977,28 @@ function filterForm(type, state, onSubmit) {
   const apply = node('button', 'Apply filters');
   apply.type = 'submit';
   form.append(from.field, to.field, apply);
+  const disclosure = node('button', undefined, 'filter-disclosure quiet');
+  disclosure.type = 'button';
+  disclosure.setAttribute('aria-controls', form.id);
+  const selection = [account.select.selectedOptions[0].textContent];
+  if (service) selection.push(service.select.selectedOptions[0].textContent);
+  selection.push(`${calendarDate(from.input.value)} – ${calendarDate(to.input.value)}`);
+  disclosure.append(node('strong', 'Filters'), node('span', selection.join(' · '), 'muted'));
+  function layout() {
+    const ownsFocus = disclosure === document.activeElement;
+    if (phoneFilters.matches && form.contains(document.activeElement)) state.filtersOpen = true;
+    const expanded = !phoneFilters.matches || Boolean(state.filtersOpen);
+    disclosure.hidden = !phoneFilters.matches;
+    disclosure.setAttribute('aria-expanded', String(expanded));
+    form.hidden = !expanded;
+    if (ownsFocus && disclosure.hidden) account.select.focus({ preventScroll: true });
+  }
+  disclosure.addEventListener('click', () => {
+    state.filtersOpen = !state.filtersOpen;
+    layout();
+  });
+  phoneFilters.addEventListener('change', layout, { signal });
+  layout();
   from.input.addEventListener('input', () => setDateValidity(from.input, to.input));
   to.input.addEventListener('input', () => setDateValidity(from.input, to.input));
   account.select.addEventListener('change', () => {
@@ -1000,9 +1020,12 @@ function filterForm(type, state, onSubmit) {
       ...(vendor ? { import_provider: selected.slice(importProviderPrefix.length) } : {}),
       service: service?.select.value ?? '', from: from.input.value, to: to.input.value,
     };
+    state.filtersOpen = false;
     onSubmit();
   });
-  return form;
+  const filter = document.createDocumentFragment();
+  filter.append(disclosure, form);
+  return filter;
 }
 function serviceOptions(account, capability) {
   return [['', 'All services'], ...accountsFor(capability).filter((item) => !account || item.id === account)
@@ -1011,7 +1034,13 @@ function serviceOptions(account, capability) {
 
 async function renderList(type, signal, current, target = content) {
   const state = listStateFor(type);
-  const filter = filterForm(type, state, () => renderView());
+  const filter = filterForm(type, state, signal, async () => {
+    await renderView();
+    if (view === type && document.activeElement === document.body) {
+      const target = phoneFilters.matches ? '.filter-disclosure' : '.toolbar button[type="submit"]';
+      content.querySelector(target)?.focus({ preventScroll: true });
+    }
+  });
   const results = node('section');
   results.setAttribute('aria-label', `${label(type)} results`);
   results.append(node('p', 'Loading saved records…', 'muted'));
@@ -1308,6 +1337,14 @@ function importedBill(bill, { currency, bill: { record }, related }) {
   return sheet;
 }
 
+function updateAccountNotes(container) {
+  const warnings = new Map(accountWarnings().map((item) => [item.accountId, item.description]));
+  for (const note of container.querySelectorAll('[data-warning-account]')) {
+    const description = warnings.get(note.dataset.warningAccount) ?? '';
+    if (description !== note.textContent) note.textContent = description;
+  }
+}
+
 function renderSettings() {
   const fragment = document.createDocumentFragment();
   fragment.append(connectionManager.section());
@@ -1348,10 +1385,11 @@ function renderSettings() {
     const companies = new Map();
     for (const account of accounts) {
       const key = companyKey(account);
-      if (!companies.has(key)) companies.set(key, { company: companyName(account), sources: new Set(), connections: new Set(), localAccounts: [], services: [] });
+      if (!companies.has(key)) companies.set(key, { company: companyName(account), sources: new Set(), connections: new Set(), localAccounts: [], liveAccounts: [], services: [] });
       const company = companies.get(key);
       company.sources.add(account.source.kind === 'manual_import' ? 'Manual import' : apiSources[account.source.provider]);
       company.services.push(...account.services);
+      if (account.source.kind === 'live') company.liveAccounts.push(account.id);
       if (account.connection_id) company.connections.add(account.connection_id);
       else if (account.source.kind === 'live') company.localAccounts.push(account.id);
     }
@@ -1368,6 +1406,11 @@ function renderSettings() {
         categories.append(createStatusBadge(label(kind)));
       }
       card.append(categories);
+      for (const id of account.liveAccounts) {
+        const note = node('p', undefined, 'account-warning');
+        note.dataset.warningAccount = id;
+        card.append(note);
+      }
       if (!account.services.length) card.append(node('p', 'No services connected.'));
       for (const [index, id] of [...account.connections].entries()) {
         const details = node('button', account.connections.size > 1 ? `Connection ${index + 1} settings` : 'Connection settings', 'text-action');
@@ -1383,6 +1426,7 @@ function renderSettings() {
       }
       grid.append(card);
     }
+    updateAccountNotes(grid);
     bindings.append(grid);
   }
   const diagnostics = node('details', undefined, 'panel settings-section diagnostics');

@@ -29,6 +29,8 @@ p { line-height: 1.55; }
 .freshness strong { font-size: 14px; font-weight: 600; }
 .freshness-accounts { display: grid; gap: 12px; }
 #freshness-badge { max-width: 100%; overflow-wrap: anywhere; }
+.freshness-badges:empty, .account-warning:empty { display: none; }
+.account-warning { color: var(--muted); }
 .freshness-badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; min-width: 0; }
 .freshness-badges .kit-status-badge { max-width: 100%; }
 .two-column { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-bottom: 24px; }
@@ -62,6 +64,27 @@ td.numeric, th.numeric { text-align: right; font-variant-numeric: tabular-nums; 
 @media (hover: hover) and (pointer: fine) {
   .text-action:not(:disabled):hover, .record-button:not(:disabled):hover { background: transparent; text-decoration-thickness: 2px; }
 }
+.filter-disclosure {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin-bottom: var(--space-3);
+  text-align: start;
+}
+.filter-disclosure .muted { grid-column: 1; font-size: .875rem; font-weight: 400; }
+.filter-disclosure::after {
+  content: '';
+  grid-column: 2;
+  grid-row: 1 / 3;
+  width: .5rem;
+  height: .5rem;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.filter-disclosure[aria-expanded="true"]::after { transform: rotate(225deg); }
 .toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-bottom: 20px; }
 .form-field { display: grid; gap: 8px; font-size: 13px; }
 .form-field > input, .form-field > select { min-width: 0; width: 100%; }
