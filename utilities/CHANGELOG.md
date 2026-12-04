@@ -1,3 +1,8 @@
+# 0.1.31
+
+- Use shared status colors for bills and connections, with provider metadata in
+  a neutral badge.
+
 # 0.1.18
 
 Reconnect utility accounts from native Home Assistant Repairs when MFA expires.
