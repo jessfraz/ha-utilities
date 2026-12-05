@@ -1,3 +1,8 @@
+# 0.1.34
+
+- Show why utility connection actions are unavailable and what to enter or
+  select to enable them.
+
 # 0.1.33
 
 - Use the shared tab resize handling so the selected utility stays visible after
