@@ -1,4 +1,4 @@
-import { createStatusBadge } from './shell.js?v=__HA_KIT_ASSET_ID__';
+import { createStatusBadge, setActionAvailability } from './shell.js?v=__HA_KIT_ASSET_ID__';
 
 // Hosted authorization stays with Bayou. Only durable connection status is kept here.
 function openBayouTab() {
@@ -230,6 +230,17 @@ export function createConnections({ api, node, providers, updated, details, onEr
     body.append(rendered.element);
     disposeDetails = rendered.dispose;
   }
+  function submitAction(form, label) {
+    const button = node('button', label);
+    button.type = 'submit';
+    button.setAttribute('form', form.id);
+    const hint = node('small', '', 'muted');
+    hint.id = `${form.id}-help`;
+    const group = node('div', undefined, 'kit-action-with-hint');
+    group.append(hint, button);
+    footer.replaceChildren(group);
+    return { button, setReason: reason => setActionAvailability(button, hint, reason) };
+  }
   function renderMeters(value) {
     body.append(node('p', 'Choose accounts for this deployment and the meters to use for usage. Bills cover each selected account in full, including its other meters. Nothing is selected automatically.'));
     const form = node('form', undefined, 'connection-meter-form');
@@ -251,11 +262,16 @@ export function createConnections({ api, node, providers, updated, details, onEr
       }
       form.append(group);
     }
-    const submit = node('button', 'Connect selected meters');
-    submit.type = 'submit';
-    submit.setAttribute('form', form.id);
-    submit.disabled = true;
-    form.addEventListener('change', () => { submit.disabled = !choices.some((choice) => choice.input.checked); });
+    const submit = submitAction(form, 'Connect selected meters');
+    let saving = false;
+    function updateReadiness() {
+      const reason = saving ? 'Connecting the selected meters…'
+        : !choices.length ? 'No meters are available yet. Close setup and check the connection again.'
+        : !choices.some(choice => choice.input.checked) ? 'Select at least one meter to continue.' : null;
+      submit.setReason(reason);
+    }
+    updateReadiness();
+    form.addEventListener('change', updateReadiness);
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       const selected = new Map();
@@ -263,8 +279,9 @@ export function createConnections({ api, node, providers, updated, details, onEr
         if (!selected.has(choice.account)) selected.set(choice.account, []);
         selected.get(choice.account).push(choice.meter);
       }
-      if (!selected.size) return;
-      submit.disabled = true;
+      if (!selected.size || saving) return;
+      saving = true;
+      updateReadiness();
       error.textContent = '';
       const active = controller;
       try {
@@ -274,9 +291,12 @@ export function createConnections({ api, node, providers, updated, details, onEr
         if (controller !== active || !dialog.open) return;
         renderRecord(result);
         refreshPanel();
-      } catch (failure) { report(failure); submit.disabled = false; }
+      } catch (failure) {
+        report(failure);
+        saving = false;
+        updateReadiness();
+      }
     });
-    footer.replaceChildren(submit);
     body.append(form);
   }
   async function renderStart() {
@@ -314,10 +334,14 @@ export function createConnections({ api, node, providers, updated, details, onEr
     const consentLabel = node('label', undefined, 'connection-choice');
     const consent = node('input'); consent.type = 'checkbox'; consent.required = true;
     consentLabel.append(consent, node('span', 'Use my Bayou workspace’s data and billing settings for this connection.'));
-    const submit = node('button', draft ? 'Check saved setup' : 'Continue to sign-in');
-    submit.type = 'submit';
-    submit.setAttribute('form', form.id);
-    const updateReadiness = () => { submit.disabled = !draft && (!utility.value || !consent.checked); };
+    const submit = submitAction(form, draft ? 'Check saved setup' : 'Continue to sign-in');
+    function updateReadiness() {
+      const reason = draft ? null
+        : !values.items.length ? 'No supported utilities are available. Close setup and try again later.'
+        : !utility.value ? 'Choose your utility to continue.'
+        : !consent.checked ? 'Check the Bayou data and billing consent box.' : null;
+      submit.setReason(reason);
+    }
     utility.addEventListener('change', updateReadiness);
     consent.addEventListener('change', updateReadiness);
     if (draft) {
@@ -326,13 +350,12 @@ export function createConnections({ api, node, providers, updated, details, onEr
       form.append(node('p', 'A previous setup request was not confirmed. This checks the same request, so retrying cannot create another customer.', 'connection-note'));
     }
     form.append(utilityLabel, currencyLabel, policy, consentLabel);
-    footer.replaceChildren(submit);
     updateReadiness();
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      if (!form.reportValidity()) return;
+      if (submit.button.disabled || !form.reportValidity()) return;
       if (!draft) draft = { provider: 'bayou', request_id: crypto.randomUUID(), utility_id: utility.value, currency: currency.value, accept_provider_settings: true };
-      submit.disabled = true;
+      submit.setReason('Checking the utility connection…');
       for (const control of [utility, currency, consent]) control.disabled = true;
       error.textContent = '';
       try {
@@ -341,10 +364,14 @@ export function createConnections({ api, node, providers, updated, details, onEr
         if (!dialog.open) return;
         renderRecord(result);
         refreshPanel();
-      } catch (failure) { report(failure); submit.textContent = 'Check saved setup'; submit.disabled = false; }
+      } catch (failure) {
+        report(failure);
+        submit.button.textContent = 'Check saved setup';
+        updateReadiness();
+      }
     });
     body.replaceChildren(form);
-    (draft ? submit : utility).focus();
+    (draft ? submit.button : utility).focus();
   }
   function begin(name = 'Connect utility') {
     if (dialog.open) return false;
@@ -399,18 +426,25 @@ export function createConnections({ api, node, providers, updated, details, onEr
       current.replaceChildren(node('p', failure.status === 403 ? 'A Home Assistant administrator can manage utility connections.' : 'Saved connections could not be loaded. Refresh before starting another setup.', 'panel-empty'));
     }
   }
+  function startAction() {
+    const button = action('Connect utility', () => open());
+    const hint = node('small', '', 'muted');
+    hint.id = 'connect-utility-help';
+    const configured = providers().some(provider => provider.id === 'bayou' && provider.configured);
+    setActionAvailability(button, hint, configured ? null : serviceErrors.bayou_not_configured);
+    const group = node('div', undefined, 'kit-action-with-hint connection-entry');
+    group.append(button, hint);
+    return group;
+  }
   function section({ showStart = true } = {}) {
     panelController?.abort();
     const section = node('section', undefined, 'panel settings-section');
     const heading = node('div', undefined, 'section-heading');
     heading.append(node('h2', 'Utility connections'));
-    const start = action('Connect utility', () => open());
-    start.disabled = !providers().some((provider) => provider.id === 'bayou' && provider.configured);
-    if (showStart) heading.append(start);
+    if (showStart) heading.append(startAction());
     panel = node('div');
     panel.append(node('p', 'Loading saved connections…', 'panel-empty'));
     section.append(heading);
-    if (start.disabled && showStart) section.append(node('p', 'Add a Bayou API key in the app configuration to connect a utility.', 'panel-empty'));
     section.append(panel);
     // The caller mounts synchronously; defer the owned request until then.
     queueMicrotask(refreshPanel);
@@ -423,5 +457,5 @@ export function createConnections({ api, node, providers, updated, details, onEr
     if (!document.hidden) poll();
   });
   window.addEventListener('pagehide', () => { stop(); panelController?.abort(); });
-  return { open, openBound, section };
+  return { open, openBound, section, startAction };
 }

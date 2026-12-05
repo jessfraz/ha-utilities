@@ -198,6 +198,9 @@ dialog > .connection-body { padding-top: 24px; }
 .connection-dialog > [role="alert"]:empty { display: none; }
 .connection-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }
 .connection-footer:empty { display: none; }
+.connection-footer .kit-action-with-hint { justify-items: end; }
+.connection-entry { justify-items: start; }
+.empty .connection-entry { justify-items: center; }
 .connection-start-form { display: grid; gap: 20px; }
 .connection-start-form > p { margin: 0; }
 .connection-provider { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
@@ -220,7 +223,8 @@ dialog > .connection-body { padding-top: 24px; }
 .connection-meter-form legend { padding: 0 8px; font-size: 12px; color: var(--muted); }
 .connection-meter-form .connection-choice + .connection-choice { border-top: 1px solid var(--line); }
 @media (max-width: 760px) {
-  .connection-footer > button { width: 100%; }
+  .connection-footer > button, .connection-footer .kit-action-with-hint { width: 100%; }
+  .connection-footer .kit-action-with-hint { justify-items: stretch; }
   .two-column, .provider-grid, .account-grid { grid-template-columns: 1fr; }
   .two-column { gap: 16px; }
   .page-heading { flex-wrap: wrap; gap: 12px; }

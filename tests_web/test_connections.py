@@ -248,13 +248,25 @@ async def start_connection(
     dialog = page.get_by_role("dialog", name="Connect utility", exact=True)
     credential = dialog.get_by_text("API key configured", exact=True)
     await expect(credential).to_have_attribute("data-tone", "success")
+    submit = dialog.get_by_role("button", name="Continue to sign-in")
+    await expect(submit).to_have_accessible_description(
+        "Choose your utility to continue."
+    )
+    await expect(
+        dialog.get_by_text("Choose your utility to continue.", exact=True)
+    ).to_be_in_viewport(ratio=1)
     await dialog.get_by_label("Utility", exact=True).select_option("speculoos_power")
     await expect(dialog.get_by_label("Display name (optional)")).to_have_count(0)
     if screenshot is not None:
         await owner.screenshot(path=str(screenshot), full_page=False)
     consent = dialog.get_by_role("checkbox")
     await expect(consent).not_to_be_checked()
-    submit = dialog.get_by_role("button", name="Continue to sign-in")
+    await expect(submit).to_have_accessible_description(
+        "Check the Bayou data and billing consent box."
+    )
+    await expect(
+        dialog.get_by_text("Check the Bayou data and billing consent box.", exact=True)
+    ).to_be_in_viewport(ratio=1)
     await expect(submit).to_be_in_viewport(ratio=1)
     await expect(submit).to_be_disabled()
     assert provider.posts == []
@@ -270,6 +282,10 @@ async def start_connection(
     ).to_be_in_viewport(ratio=1)
     await consent.check()
     await expect(submit).to_be_enabled()
+    await expect(submit).to_have_accessible_description("")
+    await expect(
+        dialog.get_by_text("Check the Bayou data and billing consent box.", exact=True)
+    ).to_be_hidden()
     if screenshot is not None:
         await owner.screenshot(
             path=str(screenshot.with_stem(screenshot.stem + "-policy")), full_page=False
@@ -533,10 +549,18 @@ async def test_hosted_link_meter_selection_and_saved_connection(
             )
             submit = dialog.get_by_role("button", name="Connect selected meters")
             await expect(submit).to_be_disabled()
+            await expect(submit).to_have_accessible_description(
+                "Select at least one meter to continue."
+            )
+            await expect(
+                dialog.get_by_text("Select at least one meter to continue.", exact=True)
+            ).to_be_in_viewport(ratio=1)
             choice = dialog.get_by_role("checkbox", name="Electricity")
             await choice.focus()
             await page.keyboard.press("Space")
             await expect(choice).to_be_checked()
+            await expect(submit).to_be_enabled()
+            await expect(submit).to_have_accessible_description("")
             await submit.click()
             await expect(dialog.locator(".connection-status")).to_have_text(
                 "Accounts linked"
