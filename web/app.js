@@ -650,12 +650,7 @@ const overviewMetrics = createMetricGroup(metrics);
 async function renderOverview(signal, current) {
   if (!accounts.length) {
     const setup = empty('Connect your first utility', 'Add your utility connection to see bills and usage here.');
-    const connect = node('button', 'Connect utility');
-    connect.type = 'button';
-    connect.disabled = !providers.some((provider) => provider.id === 'bayou' && provider.configured);
-    connect.addEventListener('click', () => connectionManager.open());
-    setup.append(connect);
-    if (connect.disabled) setup.append(node('p', 'Add a Bayou API key in the app configuration to get started.', 'connection-note'));
+    setup.append(connectionManager.startAction());
     content.replaceChildren(setup, connectionManager.section({ showStart: false }));
     return;
   }
