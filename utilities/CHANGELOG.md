@@ -1,3 +1,9 @@
+# 0.1.35
+
+- Put reported balances and upcoming collections before historical trends, keep
+  unknown balances explicit, and give the bill and usage totals less visual
+  weight.
+
 # 0.1.34
 
 - Show why utility connection actions are unavailable and what to enter or

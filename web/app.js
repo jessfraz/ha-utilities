@@ -643,7 +643,7 @@ async function renderPaperBills(signal) {
   panel.route = { path: activeRoute.paperPath ?? '' };
 }
 
-const metrics = node('section', undefined, 'metrics');
+const metrics = node('section', undefined, 'metrics kit-inline-metrics');
 metrics.setAttribute('aria-label', 'Saved utility data');
 const overviewMetrics = createMetricGroup(metrics);
 
@@ -683,6 +683,10 @@ async function renderOverview(signal, current) {
       item.append(node('strong', accountLabel(warning.accountId)), node('p', warning.description));
       freshnessText.append(item);
     }
+    if (warnings.length === 1) {
+      freshness.classList.add('kit-lead');
+      freshnessText.querySelector('strong').classList.add('kit-lead-title');
+    }
     if (!warnings.length) freshnessText.append(node('strong', summary.last_synced_at ? `Most recent sync ${timestamp(summary.last_synced_at)}` : 'Connected to Utilities'));
     const syncLink = node('button', 'Sync settings', 'text-action');
     syncLink.type = 'button';
@@ -693,14 +697,14 @@ async function renderOverview(signal, current) {
   const balancePanel = panel('Reported balances', ['View bills', 'bills']);
   if (!balances.items.length) balancePanel.append(node('p', 'No balances reported. This does not mean nothing is owed.', 'panel-empty'));
   else {
-    const list = node('ul', undefined, 'record-list');
+    const list = node('ul', undefined, 'record-list kit-ledger');
     for (const balance of balances.items) {
-      const item = node('li');
+      const item = node('li', undefined, 'kit-ledger-row');
       const description = node('div');
       const name = accountName(balance.account_id);
       description.append(node('strong', name));
       description.append(node('p', `As of ${timestamp(balance.as_of)}`));
-      item.append(description, node('strong', money(balance.amount), 'amount'));
+      item.append(description, node('strong', money(balance.amount), 'amount kit-ledger-value'));
       list.append(item);
     }
     balancePanel.append(list);
@@ -712,9 +716,9 @@ async function renderOverview(signal, current) {
   const collectionPanel = panel('Next 30 days', ['All trash collections', 'collections']);
   if (!collections.items.length) collectionPanel.append(node('p', 'No collections reported for the next 30 days.', 'panel-empty'));
   else {
-    const list = node('ul', undefined, 'record-list');
+    const list = node('ul', undefined, 'record-list kit-ledger');
     for (const collection of collections.items) {
-      const item = node('li');
+      const item = node('li', undefined, 'kit-ledger-row');
       const description = node('div');
       description.append(node('strong', serviceName(collection.service_id)), node('p', calendarDate(collection.scheduled_date)));
       item.append(description, badge(collection.status));
@@ -725,12 +729,11 @@ async function renderOverview(signal, current) {
   }
   columns.append(collectionPanel);
   }
-  fragment.append(metrics, freshness);
+  fragment.append(metrics, freshness, columns);
   const cost = billingTrend(bills);
   if (cost) fragment.append(cost);
   const reportedUsage = reportedUsageTrend(bills);
   if (reportedUsage) fragment.append(reportedUsage);
-  fragment.append(columns);
   content.replaceChildren(fragment);
 }
 
