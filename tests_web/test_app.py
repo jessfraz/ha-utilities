@@ -383,11 +383,14 @@ async def test_bills_page_filter_and_honest_read_only_detail(
     await page.screenshot(path=str(tmp_path / "bills-dark.png"))
     await page.emulate_media(color_scheme="light")
     await page.set_viewport_size({"width": 390, "height": 844})
+    await expect(
+        page.get_by_role("button", name=re.compile(r"^Filters"))
+    ).to_have_attribute("aria-expanded", "false")
     first_row = page.locator(".data-table tbody tr").first
     account_box = await first_row.locator(".account-badge").bounding_box()
     issued_box = await first_row.get_by_role("button").first.bounding_box()
     assert account_box is not None and issued_box is not None
-    assert account_box["y"] < issued_box["y"]
+    assert account_box["y"] + account_box["height"] <= issued_box["y"]
     await assert_mobile_field_labels_match(page.locator(".data-table tbody tr").first)
     await page.mouse.move(0, 0)
     await page.screenshot(path=str(tmp_path / "bills-mobile.png"))
