@@ -924,7 +924,7 @@ source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.24#db4af657a9fca66
 [[package]]
 name = "ha-mail-reference"
 version = "0.1.0"
-source = "git+https://github.com/jessfraz/ha-mail?tag=v0.1.16#bcd0d8ad8a872c2132d699314933f1a69ad9b2b9"
+source = "git+https://github.com/jessfraz/ha-mail?tag=v0.1.21#8bfbaec0a15264c02d8784b86fdb9728148b8a3f"
 dependencies = [
  "schemars",
  "serde",
@@ -2509,7 +2509,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
