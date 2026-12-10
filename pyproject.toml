@@ -17,7 +17,7 @@ dev = [
   "playwright==1.65.3",
   "pytest-homeassistant==2026.11.3",
   "ruff==0.17.6",
-  "ty==0.0.112",
+  "ty==1.2.0",
 ]
 
 [tool.pytest.ini_options]
