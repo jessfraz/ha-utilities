@@ -924,7 +924,7 @@ source = "git+https://github.com/jessfraz/ha-app-kit?tag=v0.1.24#db4af657a9fca66
 [[package]]
 name = "ha-mail-reference"
 version = "0.1.0"
-source = "git+https://github.com/jessfraz/ha-mail?tag=v0.1.21#8bfbaec0a15264c02d8784b86fdb9728148b8a3f"
+source = "git+https://github.com/jessfraz/ha-mail?tag=v0.1.23#c2c73743d6ce81205c0d630111da0f9cd005d747"
 dependencies = [
  "schemars",
  "serde",
