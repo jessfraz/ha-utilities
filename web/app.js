@@ -1,4 +1,5 @@
 import { createAppNavigation, createMetricGroup, createStatusBadge, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, revealCurrentView, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
+import { createInsights } from './insights.js?v=__HA_APP_ASSET_ID__';
 import { createConnections } from './connections.js?v=__HA_APP_ASSET_ID__';
 
 const byId = (id) => document.getElementById(id);
@@ -13,6 +14,7 @@ const retry = byId('retry');
 const detail = byId('bill-detail');
 const views = {
   overview: ['Overview', 'Bills and service data from your utilities.'],
+  insights: ['Insights', 'Compare bills with meter readings and explore what changes your costs.'],
   bills: ['Bills', 'Billing history, charges, and source documents.'],
   collections: ['Trash collections', 'Scheduled pickups, completion reports, and exceptions.'],
   usage: ['Usage', 'Billed quantities and meter intervals from your utilities.'],
@@ -78,6 +80,7 @@ let view = 'overview';
 let activeRoute = { view };
 let detailOpener = null;
 let accounts = [];
+const insights = createInsights({ node, api, panel, badge, openBill, accountName, billingUnits, accounts: () => accounts });
 let providers = [];
 let connections = [];
 let summary = null;
@@ -443,6 +446,7 @@ function markConnectionLost() {
 }
 
 async function load() {
+  insights.reset();
   loadController?.abort();
   loadController = new AbortController();
   const controller = loadController;
@@ -609,6 +613,10 @@ async function renderView() {
   try {
     if (view === 'overview') await renderOverview(controller.signal, current);
     else if (view === 'paper-bills') await renderPaperBills(controller.signal);
+    else if (view === 'insights') {
+      const bills = await allBindings('v1/bills', controller.signal, { from: dateOffset(-365), to: dateOffset(0) });
+      if (current === generation) await insights.render(content, bills, controller.signal);
+    }
     else if (view === 'settings') renderSettings();
     else if (view === 'usage') await renderUsage(controller.signal, current);
     else await renderList(view, controller.signal, current);
@@ -729,7 +737,10 @@ async function renderOverview(signal, current) {
   }
   columns.append(collectionPanel);
   }
-  fragment.append(metrics, freshness, columns);
+  fragment.append(metrics, freshness);
+  const review = insights.summary(bills, signal);
+  if (review) fragment.append(review);
+  fragment.append(columns);
   const cost = billingTrend(bills);
   if (cost) fragment.append(cost);
   const reportedUsage = reportedUsageTrend(bills);
@@ -1163,6 +1174,11 @@ async function showBill(id, { showDocuments = false } = {}) {
     const fields = detailFields([
       ['Issued', calendarDate(bill.issued_on)], ['Due', calendarDate(bill.due_on)],
       ['Billing period', bill.period_from && bill.period_to ? `${calendarDate(bill.period_from)} – ${calendarDate(bill.period_to)}` : 'Date unavailable'],
+      ...(bill.electricity ? [
+        ['Billed electricity', (bill.electricity.consumption_wh / 1000).toLocaleString() + ' kWh'],
+        ['Electricity charges', money(bill.electricity.charges)],
+        ['Rate plan', bill.electricity.tariff ?? 'Not reported'],
+      ] : []),
       [bill.provider === 'bayou' ? 'Previous-cycle balance' : 'Outstanding balance', money(bill.outstanding_balance)], ['Provider status', bill.source_status ?? 'Not reported'],
       ['Provider', label(bill.provider)], ['Observed', timestamp(bill.observed_at)],
     ]);

@@ -1,4 +1,5 @@
 //! Paper bill intake owns source identity and conservative extraction.
+use crate::bill_problem::BillProblem;
 use crate::imports::{
     BillInput, BillReference, BillScope, BillTotals, ImportError, ImportProvider, Period,
     SourceRef, SourceRole, digest,
@@ -83,9 +84,12 @@ impl PaperIssuer {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Serialize, JsonSchema, PartialEq, Eq, clap::ValueEnum,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewStatus {
+    #[value(skip)]
     NotBill,
     Pending,
     Imported,
@@ -116,7 +120,24 @@ pub struct BillDraft {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ReviewProblem {
+    pub code: BillProblem,
+    pub message: String,
+}
+
+impl From<BillProblem> for ReviewProblem {
+    fn from(code: BillProblem) -> Self {
+        Self {
+            code,
+            message: code.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct MailReview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<ReviewProblem>,
     pub id: String,
     pub source: MailSource,
     pub document_sha256: String,
@@ -130,6 +151,8 @@ pub struct MailReview {
 pub struct MailIntakeResult {
     pub status: ReviewStatus,
     pub review_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<ReviewProblem>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -157,7 +180,7 @@ pub enum MailReviewDecision {
     },
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct MailReviewOrigin {
     pub id: String,
     pub account_id: String,
@@ -191,37 +214,46 @@ pub(crate) fn fingerprint(issuer: PaperIssuer, printed_account: &str) -> Option<
 }
 
 impl BillDraft {
-    pub(crate) fn bill(&self, document: &str) -> Option<BillInput> {
-        let issuer = self.issuer?;
-        let issued_on = self.issued_on?;
-        let amount = self.amount_due_minor.filter(|amount| *amount >= 0)?;
+    pub(crate) fn bill(&self, document: &str) -> Result<BillInput, BillProblem> {
+        let issuer = self.issuer.ok_or(BillProblem::MissingIssuer)?;
+        let issued_on = self.issued_on.ok_or(BillProblem::MissingIssueDate)?;
+        let amount = self
+            .amount_due_minor
+            .filter(|amount| *amount >= 0)
+            .ok_or(BillProblem::InvalidBillAmount)?;
         let reference = match issuer {
             PaperIssuer::Spectrum => {
-                self.period?;
+                self.period.ok_or(BillProblem::MissingBillPeriod)?;
                 BillReference::StatementCycle(issued_on.format("%Y-%m").to_string())
             }
             PaperIssuer::Lvmwd | PaperIssuer::SuperiorPropane | PaperIssuer::Starlink => {
-                let reference = self.reference.as_ref()?;
+                let reference = self
+                    .reference
+                    .as_ref()
+                    .ok_or(BillProblem::InvalidBillReference)?;
                 if reference.is_empty()
                     || reference.len() > 100
                     || !reference
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
                 {
-                    return None;
+                    return Err(BillProblem::InvalidBillReference);
                 }
                 BillReference::InvoiceNumber(reference.clone())
             }
-            PaperIssuer::SouthernCaliforniaEdison | PaperIssuer::WasteManagement => return None,
+            PaperIssuer::SouthernCaliforniaEdison => return Err(BillProblem::BayouOnly),
+            PaperIssuer::WasteManagement => return Err(BillProblem::ArchiveOnly),
         };
-        if self.due_on.is_some_and(|date| date < issued_on)
-            || self
-                .period
-                .is_some_and(|period| period.start >= period.end_exclusive)
-        {
-            return None;
+        if self.due_on.is_some_and(|date| date < issued_on) {
+            return Err(BillProblem::InvalidDueDate);
         }
-        Some(BillInput {
+        if self
+            .period
+            .is_some_and(|period| period.start >= period.end_exclusive)
+        {
+            return Err(BillProblem::InvalidBillPeriod);
+        }
+        Ok(BillInput {
             reference,
             scope: BillScope::Account,
             issued_on,

@@ -1,8 +1,9 @@
 //! Durable, deployment-scoped Mail intake and explicit account confirmation.
 use crate::{
+    bill_problem::{BillProblem, disagreement},
     config::AccountBinding,
     imports::{
-        BillInput, BillReference, BillScope, ImportAccount, ImportError, ImportRecord,
+        BillInput, BillReference, ImportAccount, ImportError, ImportProvider, ImportRecord,
         ImportRequest, digest, valid_digest,
     },
     mail_review::{
@@ -22,6 +23,15 @@ use std::collections::BTreeMap;
 pub(crate) const INSERT_DOCUMENT: &str =
     "INSERT INTO import_documents(deployment,digest,bytes) VALUES(?,?,?) ON CONFLICT DO NOTHING";
 const REVIEW: &str = "SELECT payload FROM mail_bill_reviews WHERE deployment=? AND id=?";
+const SOURCE_REPLAY: &str = "SELECT r.payload FROM mail_bill_replays s
+    JOIN mail_bill_reviews r ON r.deployment=s.deployment AND r.id=s.review_id
+    WHERE s.deployment=? AND s.source_id=?";
+const DOCUMENT_REVIEW: &str = "SELECT payload FROM mail_bill_reviews
+    WHERE deployment=? AND document_digest=?
+    AND json_extract(payload,'$.view.source.instance_id')=?
+    ORDER BY created_at,id LIMIT 1";
+const SAVE_REPLAY: &str =
+    "INSERT INTO mail_bill_replays(deployment,source_id,review_id) VALUES(?,?,?)";
 const SAVE_REVIEW: &str =
     "INSERT INTO mail_bill_reviews(deployment,id,document_digest,bill_id,status,payload)
     VALUES(?,?,?,?,?,?) ON CONFLICT(deployment,id) DO UPDATE
@@ -38,17 +48,23 @@ const ORIGINS: &str = "SELECT o.id,a.id AS account_id,json_extract(o.binding,'$.
     ORDER BY a.id,o.id LIMIT 200";
 const ACCOUNT_LINK: &str =
     "SELECT origin_id FROM mail_bill_accounts WHERE deployment=? AND provider=? AND fingerprint=?";
-const SAME_DAY_BILLS: &str =
-    "SELECT raw.id,raw.payload FROM observations obs JOIN imported_records raw
-    ON raw.account_id=obs.account_id AND raw.kind=obs.kind AND raw.id=obs.id
-    WHERE obs.account_id=? AND obs.kind='bill' AND obs.sort_key=? ORDER BY obs.id LIMIT 201";
-const SAME_DAY_PAPER_BILLS: &str =
-    "SELECT raw.id,raw.payload FROM observations obs JOIN imported_records raw
-    ON raw.account_id=obs.account_id AND raw.kind=obs.kind AND raw.id=obs.id
-    WHERE obs.account_id=? AND obs.kind='bill' AND obs.sort_key=?
-    AND EXISTS(SELECT 1 FROM mail_bill_reviews paper
-        WHERE paper.deployment=? AND paper.bill_id=obs.id AND paper.status='imported')
-    ORDER BY obs.id LIMIT 201";
+// Each branch searches a partial index. A reference, an exact service
+// period, and (for Spectrum) an issue month can all identify the same row.
+const BILL_CANDIDATES: &str =
+    "SELECT raw.id,raw.payload,EXISTS(SELECT 1 FROM mail_bill_reviews paper
+        WHERE paper.deployment=?1 AND paper.bill_id=raw.id AND paper.status='imported')
+    FROM imported_records raw WHERE raw.account_id=?2 AND raw.kind='bill' AND raw.id IN (
+        SELECT id FROM imported_records WHERE account_id=?2 AND kind='bill'
+            AND lower(json_extract(payload,'$.reference.value')) IN (lower(?3),lower(?4))
+        UNION ALL
+        SELECT id FROM imported_records WHERE account_id=?2 AND kind='bill'
+            AND json_extract(payload,'$.period.start')=?5
+            AND json_extract(payload,'$.period.end_exclusive')=?6
+        UNION ALL
+        SELECT id FROM imported_records WHERE account_id=?2 AND kind='bill'
+            AND substr(json_extract(payload,'$.issued_on'),1,7)=?7
+            AND (?8 OR json_extract(payload,'$.reference.kind')='statement_cycle')
+    ) LIMIT 201";
 const READ_DOCUMENT: &str = "SELECT d.bytes FROM mail_bill_reviews r JOIN import_documents d
     ON d.deployment=r.deployment AND d.digest=r.document_digest WHERE r.deployment=? AND r.id=?";
 const SAVE_ACCOUNT_LINK: &str =
@@ -91,6 +107,7 @@ impl Store {
                 return Ok(MailIntakeResult {
                     status: ReviewStatus::NotBill,
                     review_id: None,
+                    problem: None,
                 });
             };
             Some(saved)
@@ -106,8 +123,11 @@ impl Store {
         let document = digest(&pdf);
         let ocr_sha256 = digest(&serde_json::to_vec(&input.pages)?);
         let replay = |row: SavedReview| {
-            if row.view.document_sha256 != document || row.ocr_sha256 != ocr_sha256 {
-                return Err(ImportError::Conflict);
+            if row.view.document_sha256 != document {
+                return Err(BillProblem::ScanPdfChanged.into());
+            }
+            if row.ocr_sha256 != ocr_sha256 {
+                return Err(BillProblem::ScanOcrChanged.into());
             }
             Ok(outcome(row.view))
         };
@@ -120,6 +140,23 @@ impl Store {
             tx.commit().await?;
             return Ok(result);
         }
+        if let Some(saved) = sqlx::query_scalar::<_, String>(DOCUMENT_REVIEW)
+            .bind(deployment)
+            .bind(&document)
+            .bind(source.instance_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?
+        {
+            let result = replay(serde_json::from_str(&saved)?)?;
+            sqlx::query(SAVE_REPLAY)
+                .bind(deployment)
+                .bind(&id)
+                .bind(&result.review_id)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            return Ok(result);
+        }
         sqlx::query(INSERT_DOCUMENT)
             .bind(deployment)
             .bind(&document)
@@ -128,6 +165,7 @@ impl Store {
             .await?;
         let mut row = SavedReview {
             view: MailReview {
+                problem: None,
                 id,
                 source,
                 document_sha256: document,
@@ -162,13 +200,27 @@ impl Store {
                             linked_account(&mut tx, deployment, issuer, known).await?
                         {
                             process_bill(&mut tx, deployment, &mut row.view, &origin_id).await?;
-                        } else if row.view.draft.bill(&row.view.document_sha256).is_some() {
+                        } else if row.view.draft.bill(&row.view.document_sha256).is_ok() {
                             row.view.reason = Some(ReviewReason::UnmatchedAccount);
                         }
                     }
                 }
                 _ => {}
             }
+        }
+        if row.view.status == ReviewStatus::Pending && row.view.problem.is_none() {
+            let problem = match row.view.reason {
+                Some(ReviewReason::BayouAuthoritative) => BillProblem::BayouOnly,
+                Some(ReviewReason::ProviderScope) => BillProblem::NeedsServiceBreakdown,
+                _ if extraction.conflicting => BillProblem::ScanAmbiguous,
+                _ => row
+                    .view
+                    .draft
+                    .bill(&row.view.document_sha256)
+                    .err()
+                    .unwrap_or(BillProblem::ConfirmBillAccount),
+            };
+            row.view.problem = Some(problem.into());
         }
         save_review(&mut tx, deployment, &row).await?;
         tx.commit().await?;
@@ -191,6 +243,7 @@ impl Store {
         if row.view.status != ReviewStatus::Pending {
             return Ok(row.view);
         }
+        row.view.problem = None;
         match decision {
             MailReviewDecision::Archive => {
                 row.view.status = ReviewStatus::Archived;
@@ -202,22 +255,29 @@ impl Store {
                 draft,
                 remember_account,
             } => {
-                let issuer = draft.issuer.ok_or(ImportError::Invalid)?;
-                let account = fingerprint(issuer, &printed_account).ok_or(ImportError::Invalid)?;
+                let issuer = draft.issuer.ok_or(BillProblem::MissingIssuer)?;
+                let account = fingerprint(issuer, &printed_account)
+                    .ok_or(BillProblem::InvalidPrintedAccount)?;
                 if row
                     .view
                     .draft
                     .issuer
                     .is_some_and(|original| original != issuer)
-                    || row
-                        .account_fingerprint
-                        .as_ref()
-                        .is_some_and(|original| original != &account)
-                    || linked_account(&mut tx, deployment, issuer, &account)
-                        .await?
-                        .is_some_and(|saved| saved != origin_id)
                 {
-                    return Err(ImportError::Conflict);
+                    return Err(BillProblem::ScanIssuerConflict.into());
+                }
+                if row
+                    .account_fingerprint
+                    .as_ref()
+                    .is_some_and(|original| original != &account)
+                {
+                    return Err(BillProblem::ScanAccountConflict.into());
+                }
+                if linked_account(&mut tx, deployment, issuer, &account)
+                    .await?
+                    .is_some_and(|saved| saved != origin_id)
+                {
+                    return Err(BillProblem::LinkedAccountConflict.into());
                 }
                 row.view.draft = draft;
                 row.account_fingerprint = Some(account.clone());
@@ -336,6 +396,7 @@ fn outcome(row: MailReview) -> MailIntakeResult {
     MailIntakeResult {
         status: row.status,
         review_id: Some(row.id),
+        problem: row.problem,
     }
 }
 
@@ -347,8 +408,18 @@ async fn read_review(
     let payload: Option<String> = sqlx::query_scalar(REVIEW)
         .bind(deployment)
         .bind(id)
-        .fetch_optional(connection)
+        .fetch_optional(&mut *connection)
         .await?;
+    let payload = match payload {
+        Some(row) => Some(row),
+        None => {
+            sqlx::query_scalar(SOURCE_REPLAY)
+                .bind(deployment)
+                .bind(id)
+                .fetch_optional(connection)
+                .await?
+        }
+    };
     Ok(payload
         .map(|json| serde_json::from_str(&json))
         .transpose()?)
@@ -409,22 +480,65 @@ async fn origin(
     }))
 }
 
-fn compatible(existing: &BillInput, paper: &BillInput) -> bool {
-    existing.issued_on == paper.issued_on
-        && existing.scope == BillScope::Account
-        && existing.totals.amount_due_minor == paper.totals.amount_due_minor
-        && existing
-            .due_on
-            .zip(paper.due_on)
-            .is_none_or(|(a, b)| a == b)
-        && existing
-            .period
-            .zip(paper.period)
-            .is_none_or(|(a, b)| a == b)
+impl MailReview {
+    fn pending(&mut self, reason: ReviewReason, problem: BillProblem) -> Result<(), ImportError> {
+        self.reason = Some(reason);
+        self.problem = Some(problem.into());
+        Ok(())
+    }
 }
 
 fn same_reference(existing: &BillReference, paper: &BillReference) -> bool {
     existing.value().eq_ignore_ascii_case(paper.value())
+}
+
+struct Candidate {
+    id: String,
+    bill: BillInput,
+    paper: bool,
+}
+
+async fn candidates(
+    connection: &mut SqliteConnection,
+    deployment: &str,
+    account_id: &str,
+    provider: ImportProvider,
+    bill: &BillInput,
+    printed: Option<&str>,
+) -> Result<Vec<Candidate>, ImportError> {
+    let cycle =
+        (provider == ImportProvider::Spectrum).then(|| bill.issued_on.format("%Y-%m").to_string());
+    let rows = sqlx::query_as::<_, (String, String, bool)>(BILL_CANDIDATES)
+        .bind(deployment)
+        .bind(account_id)
+        .bind(bill.reference.value())
+        .bind(printed)
+        .bind(bill.period.map(|period| period.start.to_string()))
+        .bind(bill.period.map(|period| period.end_exclusive.to_string()))
+        .bind(cycle)
+        .bind(matches!(bill.reference, BillReference::StatementCycle(_)))
+        .fetch_all(connection)
+        .await?;
+    if rows.len() > 200 {
+        return Err(BillProblem::AmbiguousBillMatch.into());
+    }
+    rows.into_iter()
+        .map(|(id, payload, paper)| {
+            let ImportRecord::Bill(bill) = serde_json::from_str(&payload)? else {
+                return Err(StoreError::InvalidObservation.into());
+            };
+            Ok(Candidate { id, bill, paper })
+        })
+        .collect()
+}
+
+fn same_cycle(provider: ImportProvider, first: &BillInput, second: &BillInput) -> bool {
+    provider == ImportProvider::Spectrum
+        && (first.period.is_some() && first.period == second.period
+            || (matches!(first.reference, BillReference::StatementCycle(_))
+                || matches!(second.reference, BillReference::StatementCycle(_)))
+                && first.issued_on.format("%Y-%m").to_string()
+                    == second.issued_on.format("%Y-%m").to_string())
 }
 
 async fn process_bill(
@@ -433,58 +547,76 @@ async fn process_bill(
     row: &mut MailReview,
     origin_id: &str,
 ) -> Result<(), ImportError> {
-    let Some(provider) = row.draft.issuer.and_then(PaperIssuer::import_provider) else {
-        row.reason = Some(ReviewReason::ProviderScope);
-        return Ok(());
+    let mut bill = match row.draft.bill(&row.document_sha256) {
+        Ok(bill) => bill,
+        Err(BillProblem::BayouOnly) => {
+            return row.pending(ReviewReason::BayouAuthoritative, BillProblem::BayouOnly);
+        }
+        Err(BillProblem::ArchiveOnly) => {
+            return row.pending(ReviewReason::ArchiveOnly, BillProblem::ArchiveOnly);
+        }
+        Err(problem) => return row.pending(ReviewReason::UnreadableOrAmbiguous, problem),
     };
+    let provider = row
+        .draft
+        .issuer
+        .and_then(PaperIssuer::import_provider)
+        .ok_or(BillProblem::MissingIssuer)?;
     let Some(origin) = origin(tx, deployment, origin_id).await? else {
-        row.reason = Some(ReviewReason::UnmatchedAccount);
-        return Ok(());
+        return row.pending(
+            ReviewReason::UnmatchedAccount,
+            BillProblem::WrongBillAccount,
+        );
     };
     if origin.binding.provider != provider.issuer() || origin.binding.currency != "USD" {
-        row.reason = Some(ReviewReason::UnmatchedAccount);
-        return Ok(());
+        return row.pending(
+            ReviewReason::UnmatchedAccount,
+            BillProblem::WrongBillAccount,
+        );
     }
-    let Some(mut bill) = row.draft.bill(&row.document_sha256) else {
-        row.reason = Some(ReviewReason::UnreadableOrAmbiguous);
-        return Ok(());
+    if bill.issued_on < origin.start_on || bill.period.is_some_and(|p| p.start < origin.start_on) {
+        return row.pending(ReviewReason::ProviderScope, BillProblem::OutsideBillWindow);
+    }
+    let candidates = match candidates(
+        tx,
+        deployment,
+        &origin.account_id,
+        provider,
+        &bill,
+        row.draft.reference.as_deref(),
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(ImportError::Bill(problem)) => {
+            return row.pending(ReviewReason::SourceConflict, problem);
+        }
+        Err(error) => return Err(error),
     };
-    if bill.issued_on < origin.start_on {
-        row.reason = Some(ReviewReason::ProviderScope);
-        return Ok(());
-    }
-    let candidates = sqlx::query_as::<_, (String, String)>(SAME_DAY_BILLS)
-        .bind(&origin.account_id)
-        .bind(bill.issued_on.to_string())
-        .fetch_all(&mut **tx)
-        .await?;
-    if candidates.len() > 200 {
-        row.reason = Some(ReviewReason::SourceConflict);
-        return Ok(());
-    }
     let prefix = format!("{origin_id}:import:bill:");
     let mut matched = None;
-    for (id, payload) in candidates {
-        let ImportRecord::Bill(existing) = serde_json::from_str(&payload)? else {
-            return Err(StoreError::InvalidObservation.into());
-        };
+    for Candidate {
+        id, bill: existing, ..
+    } in candidates
+    {
         let same_period = existing.period.is_some() && existing.period == bill.period;
         let same_number = same_reference(&existing.reference, &bill.reference)
             || row.draft.reference.as_ref().is_some_and(|reference| {
                 reference.eq_ignore_ascii_case(existing.reference.value())
             });
-        if !same_number && !same_period {
-            continue;
-        }
-        let equivalent = same_number
-            || matches!(bill.reference, BillReference::StatementCycle(_)) && same_period;
-        if !id.starts_with(&prefix)
-            || !equivalent
-            || !compatible(&existing, &bill)
-            || matched.is_some()
-        {
-            row.reason = Some(ReviewReason::SourceConflict);
-            return Ok(());
+        let conflict = if !id.starts_with(&prefix) {
+            Some(BillProblem::BillOriginConflict)
+        } else if matched.is_some() {
+            Some(BillProblem::AmbiguousBillMatch)
+        } else if !same_number && !matches!(bill.reference, BillReference::StatementCycle(_)) {
+            Some(BillProblem::BillReferenceConflict)
+        } else if !same_number && !same_period {
+            Some(BillProblem::BillPeriodConflict)
+        } else {
+            disagreement(&existing, &bill, true)
+        };
+        if let Some(problem) = conflict {
+            return row.pending(ReviewReason::SourceConflict, problem);
         }
         matched = Some(existing);
     }
@@ -495,8 +627,10 @@ async fn process_bill(
     } else if row.draft.issuer == Some(PaperIssuer::Starlink) {
         // An existing, identical full-account statement may gain evidence. A
         // new mixed-service invoice needs the collector's service-level import.
-        row.reason = Some(ReviewReason::ProviderScope);
-        return Ok(());
+        return row.pending(
+            ReviewReason::ProviderScope,
+            BillProblem::NeedsServiceBreakdown,
+        );
     }
     let record = ImportRecord::Bill(bill);
     let bill_id = record.id(origin_id)?;
@@ -530,26 +664,28 @@ async fn process_bill(
                 ReviewStatus::Imported
             };
             row.reason = None;
+            row.problem = None;
             row.bill_id = Some(bill_id);
         }
-        Err(
-            ImportError::Binding
-            | ImportError::Conflict
-            | ImportError::PurgedBill
-            | ImportError::Invalid,
-        ) => {
+        Err(error) => {
             savepoint.rollback().await?;
-            row.reason = Some(ReviewReason::SourceConflict);
+            let problem = match error {
+                ImportError::Bill(problem) => problem,
+                ImportError::Binding => BillProblem::WrongBillAccount,
+                ImportError::Conflict => BillProblem::BillDetailsConflict,
+                ImportError::PurgedBill => BillProblem::BillWasRemoved,
+                ImportError::Invalid => BillProblem::InvalidBill,
+                other => return Err(other),
+            };
+            return row.pending(ReviewReason::SourceConflict, problem);
         }
-        Err(error) => return Err(error),
     }
     Ok(())
 }
 
-// Digital imports may arrive after a paper invoice. Resolve an alternate
-// spelling or Spectrum statement identifier against the established paper
-// bill before generating record IDs, including links from payments.
-pub(crate) async fn reconcile_paper_aliases(
+// Reconcile every import, regardless of which channel reached the ledger
+// first. Called inside the same BEGIN IMMEDIATE as the receipt and evidence.
+pub(crate) async fn reconcile_bill_aliases(
     tx: &mut Transaction<'_, Sqlite>,
     deployment: &str,
     binding: &AccountBinding,
@@ -578,51 +714,46 @@ pub(crate) async fn reconcile_paper_aliases(
     {
         aliases.insert(reference, serde_json::from_str(&canonical)?);
     }
-    let mut days = BTreeMap::<NaiveDate, Vec<(String, BillInput)>>::new();
+    let provider = input.account.provider;
+    let prefix = format!("{}:import:bill:", input.account.id);
+    let mut seen: Vec<&BillInput> = Vec::new();
     for record in &input.records {
         let ImportRecord::Bill(bill) = record else {
             continue;
         };
+        // A second spelling in the same batch cannot yet be seen in SQL.
+        if seen.iter().any(|other| {
+            same_reference(&other.reference, &bill.reference) || same_cycle(provider, other, bill)
+        }) {
+            return Err(BillProblem::DuplicateBillInRequest.into());
+        }
+        seen.push(bill);
         let reference = serde_json::to_string(&bill.reference)?;
-        if aliases.contains_key(&reference) {
-            continue;
-        }
-        if let std::collections::btree_map::Entry::Vacant(day) = days.entry(bill.issued_on) {
-            let rows = sqlx::query_as::<_, (String, String)>(SAME_DAY_PAPER_BILLS)
-                .bind(&binding.id)
-                .bind(bill.issued_on.to_string())
-                .bind(deployment)
-                .fetch_all(&mut **tx)
-                .await?;
-            if rows.len() > 200 {
-                return Err(ImportError::Conflict);
-            }
-            let mut matches = Vec::with_capacity(rows.len());
-            for (id, payload) in rows {
-                let ImportRecord::Bill(existing) = serde_json::from_str(&payload)? else {
-                    return Err(StoreError::InvalidObservation.into());
-                };
-                matches.push((id, existing));
-            }
-            day.insert(matches);
-        }
-        let requested_id = record.id(&input.account.id)?;
-        let prefix = format!("{}:import:bill:", input.account.id);
+        let known = aliases.get(&reference).unwrap_or(&bill.reference);
         let mut alias = None;
-        for (id, existing) in &days[&bill.issued_on] {
-            if *id == requested_id || !id.starts_with(&prefix) {
+        for row in candidates(tx, deployment, &binding.id, provider, bill, None).await? {
+            if !row.id.starts_with(&prefix) || &row.bill.reference == known {
                 continue;
             }
+            let existing = &row.bill;
             let number_matches = same_reference(&existing.reference, &bill.reference);
             let period_matches = existing.period.is_some() && existing.period == bill.period;
-            if !number_matches && !period_matches {
+            let cycle = same_cycle(provider, existing, bill);
+            if !number_matches && !cycle && !row.paper {
+                // Other providers can issue multiple numbered invoices in one period.
                 continue;
             }
-            let equivalent = number_matches
-                || input.account.provider == crate::imports::ImportProvider::Spectrum
-                    && period_matches;
-            if !equivalent || !compatible(existing, bill) || alias.is_some() {
-                return Err(ImportError::Conflict);
+            if alias.is_some() || aliases.contains_key(&reference) {
+                return Err(BillProblem::AmbiguousBillMatch.into());
+            }
+            if !number_matches && !cycle {
+                return Err(BillProblem::BillReferenceConflict.into());
+            }
+            if !number_matches && !period_matches {
+                return Err(BillProblem::BillPeriodConflict.into());
+            }
+            if let Some(problem) = disagreement(existing, bill, true) {
+                return Err(problem.into());
             }
             alias = Some(existing.reference.clone());
         }

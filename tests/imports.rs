@@ -270,6 +270,7 @@ async fn manual_accounts_reject_live_ingestion_without_changing_imported_facts()
                 currency: "USD".to_owned(),
             },
             new_charges: None,
+            electricity: None,
             reported_quantities: Vec::new(),
             outstanding_balance: None,
             source_status: None,
@@ -338,7 +339,9 @@ async fn concurrent_imports_share_one_record_and_corrections_keep_revision_evide
     let prior = store.bill_details("demo", &id).await.unwrap();
     assert!(matches!(
         store.import("demo", bill(1200, &corrected, None)).await,
-        Err(ImportError::Conflict)
+        Err(ImportError::Bill(
+            ha_utilities::bill_problem::BillProblem::BillChargesConflict
+        ))
     ));
     let receipt = store
         .import("demo", bill(1200, &corrected, Some(&prior.bill.revision)))

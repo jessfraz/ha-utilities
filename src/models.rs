@@ -285,12 +285,41 @@ pub struct Bill {
     pub total: Money,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_charges: Option<Money>,
+    /// Only supplied when the entire electric portion maps to one verified service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub electricity: Option<BilledElectricity>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reported_quantities: Vec<ReportedQuantity>,
     pub outstanding_balance: Option<Money>,
     /// Source status only. Absence of a balance does not mean paid.
     pub source_status: Option<String>,
     pub observed_at: DateTime<Utc>,
+}
+
+#[derive(JsonSchema, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct BilledElectricity {
+    pub service_id: String,
+    pub utility: ElectricityUtility,
+    pub consumption_wh: i64,
+    /// Electric charges in isolation, never the account total or balance.
+    pub charges: Option<Money>,
+    pub tariff: Option<ElectricityTariff>,
+}
+
+#[derive(JsonSchema, Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ElectricityUtility {
+    SouthernCaliforniaEdison,
+}
+
+#[derive(JsonSchema, Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum ElectricityTariff {
+    #[serde(rename = "TOU-D-PRIME")]
+    Prime,
+    #[serde(rename = "TOU-D-4-9PM")]
+    FourToNine,
+    #[serde(rename = "TOU-D-5-8PM")]
+    FiveToEight,
 }
 
 #[derive(JsonSchema, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -360,6 +389,26 @@ pub enum UsageUnit {
     Byte,
     Gigabyte,
     Terabyte,
+}
+
+#[derive(JsonSchema, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ElectricityQuery {
+    pub account: String,
+    pub service: String,
+    /// Inclusive UTC dates containing the requested local cycles.
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+}
+
+/// Compact interval without the account, meter or observation identifiers.
+#[derive(JsonSchema, Clone, Debug, Serialize)]
+pub struct ElectricityInterval {
+    /// Inclusive start, in Unix seconds.
+    pub start: i64,
+    /// Exclusive end, in Unix seconds.
+    pub end: i64,
+    pub wh: i64,
 }
 
 #[derive(JsonSchema, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

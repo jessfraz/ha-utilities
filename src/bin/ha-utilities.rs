@@ -1,5 +1,6 @@
 use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand};
+use ha_mail_reference::ScanReference;
 use ha_utilities::{
     client::{Client, ClientError, Transport},
     config::read_secret,
@@ -7,6 +8,7 @@ use ha_utilities::{
         ImportAccountConsolidation, ImportBillPurge, ImportReceipt, ImportRequest,
         MAX_DOCUMENT_BYTES, MAX_IMPORT_REQUEST_BYTES, digest,
     },
+    mail_review::{MailReviewDecision, ReviewStatus},
     models::{
         BindConnection, ConnectionProvider, ConnectionSelection, CreateConnection, ListQuery,
         SyncInput,
@@ -70,6 +72,11 @@ enum Command {
     Bills {
         #[command(subcommand)]
         command: Bills,
+    },
+    /// Review canonical Mail scans without copying PDFs into command arguments.
+    MailBills {
+        #[command(subcommand)]
+        command: MailBills,
     },
     Balances {
         #[command(subcommand)]
@@ -174,8 +181,37 @@ enum Lists {
 #[derive(Subcommand)]
 enum Bills {
     List(Filters),
-    Get { id: String },
+    /// Read an imported statement's source digests, original totals and revision.
+    Details {
+        id: String,
+    },
+    Get {
+        id: String,
+    },
 }
+#[derive(Subcommand)]
+enum MailBills {
+    /// Submit a JSON file containing just instance_id, item_id and revision (HA only).
+    Scan { source: PathBuf },
+    /// List one queue page; pass next_page back as --page.
+    List {
+        #[arg(long, value_enum, default_value = "pending")]
+        status: ReviewStatus,
+        #[arg(long)]
+        page: Option<String>,
+    },
+    /// List verified manual billing origins, including consolidated accounts.
+    Origins,
+    /// Inspect the status, extracted draft and any discrepancy.
+    Get { id: String },
+    /// Import or archive a review using an explicit decision from a private file.
+    Review {
+        id: String,
+        #[arg(long)]
+        input: PathBuf,
+    },
+}
+
 #[derive(Subcommand)]
 enum Sync {
     Request {
@@ -234,7 +270,7 @@ fn print<T: Serialize>(value: &T, json: bool) -> Result<(), ClientError> {
         serde_json::to_string_pretty(value)
     }
     .map_err(|_| ClientError {
-        error: "output_error",
+        error: "output_error".to_owned(),
         message: "output could not be serialized".to_owned(),
         status: None,
         request_id: None,
@@ -386,9 +422,7 @@ async fn ingest(
     }
     let mut referenced = BTreeSet::new();
     for input in &manifest.imports {
-        input
-            .validate()
-            .map_err(|_| ClientError::new("invalid_import", None))?;
+        input.validate().map_err(ClientError::invalid_import)?;
         let body =
             serde_json::to_vec(input).map_err(|_| ClientError::new("invalid_import", None))?;
         if body.len() > MAX_IMPORT_REQUEST_BYTES {
@@ -425,6 +459,32 @@ async fn ingest(
         }
     }
     print(&result, json)
+}
+
+fn mail_input<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    expected: &'static str,
+) -> Result<T, ClientError> {
+    const LIMIT: u64 = 64 * 1024;
+    let file =
+        File::open(path).map_err(|_| ClientError::new("cannot_open_mail_json_file", None))?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ClientError::new("cannot_read_mail_json_file", None))?;
+    if !u64::try_from(bytes.len()).is_ok_and(|len| len <= LIMIT) {
+        return Err(ClientError::new("mail_json_exceeds_64_kib", None));
+    }
+    serde_json::from_slice(&bytes).map_err(|error| {
+        let mut result = ClientError::new(expected, None);
+        result.message = format!(
+            "{} (line {}, column {})",
+            result.message,
+            error.line(),
+            error.column()
+        );
+        result
+    })
 }
 
 async fn run(cli: Cli) -> Result<(), ClientError> {
@@ -480,6 +540,31 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
         Command::Bills {
             command: Bills::Get { id },
         } => print(&client()?.bill(&id).await?, cli.json),
+        Command::Bills {
+            command: Bills::Details { id },
+        } => print(&client()?.bill_details(&id).await?, cli.json),
+        Command::MailBills { command } => match command {
+            MailBills::Scan { source } => {
+                let reference: ScanReference = mail_input(
+                    &source,
+                    "expected_only_instance_id_item_id_and_positive_revision",
+                )?;
+                print(&client()?.scan_mail_bill(&reference).await?, cli.json)
+            }
+            MailBills::List { status, page } => print(
+                &client()?.mail_bills(status, page.as_deref()).await?,
+                cli.json,
+            ),
+            MailBills::Origins => print(&client()?.mail_origins().await?, cli.json),
+            MailBills::Get { id } => print(&client()?.mail_review(&id).await?, cli.json),
+            MailBills::Review { id, input } => {
+                let decision: MailReviewDecision = mail_input(
+                    &input,
+                    "expected_archive_or_import_with_origin_id_printed_account_draft_and_remember_account",
+                )?;
+                print(&client()?.review_mail_bill(&id, &decision).await?, cli.json)
+            }
+        },
         Command::Balances {
             command: Lists::List(filters),
         } => print(&client()?.balances(&filters.into()).await?, cli.json),

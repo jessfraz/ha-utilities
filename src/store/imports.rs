@@ -1,4 +1,5 @@
 use crate::{
+    bill_problem::{BillProblem, disagreement},
     config::{AccountBinding, valid_id},
     imports::{
         BillDetails, ImportAccountPurge, ImportAccountPurgeReceipt, ImportError, ImportReceipt,
@@ -8,7 +9,7 @@ use crate::{
     models::{Capability, Coverage, CoverageState, IngestionMode, Observation, ProviderId, Usage},
     store::{
         ObservationRow, Store, StoreError, ingestion_mode,
-        mail_review::{INSERT_DOCUMENT, reconcile_paper_aliases},
+        mail_review::{INSERT_DOCUMENT, reconcile_bill_aliases},
         queries, require_mode,
     },
 };
@@ -259,7 +260,7 @@ impl Store {
         // Admit the existing/manual source before aliases or receipt repairs.
         let binding = import_binding(tx, deployment, &input).await?;
         Self::reject_purged_bill_records(tx, &input.account.id, &input.records).await?;
-        if reconcile_paper_aliases(tx, deployment, &binding, &mut input).await? {
+        if reconcile_bill_aliases(tx, deployment, &binding, &mut input).await? {
             input.validate()?;
             Self::reject_purged_bill_records(tx, &input.account.id, &input.records).await?;
         }
@@ -345,7 +346,16 @@ impl Store {
                 if incoming.facts() != current.facts()
                     && incoming.replacement().is_some_and(|r| r != revision)
                 {
+                    if matches!(incoming, ImportRecord::Bill(_)) {
+                        return Err(BillProblem::BillRevisionConflict.into());
+                    }
                     return Err(ImportError::Conflict);
+                }
+                if let (ImportRecord::Bill(old), ImportRecord::Bill(new)) = (&current, &incoming)
+                    && incoming.replacement().is_none()
+                    && let Some(problem) = disagreement(old, new, false)
+                {
+                    return Err(problem.into());
                 }
                 let (value, corrected) = incoming.reconcile(&current, &revision)?;
                 if value == current {

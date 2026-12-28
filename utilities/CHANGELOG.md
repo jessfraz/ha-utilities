@@ -1,3 +1,13 @@
+# 0.1.37
+
+- Compare Edison bills with meter readings, see which hours cost more and
+  estimate the next bill in Insights. Run a full sync once after updating
+  to include earlier statements. Review water and propane trends by bill.
+- Review Mail scans from the CLI. Repeated scans reuse the same review,
+  and matching digital and paper statements share one bill. Conflicts name
+  the field to check and explain whether the ledger changed.
+- Update the Home Assistant integration alongside the app for the new routes.
+
 # 0.1.36
 
 - Join an explicitly selected pair of successive electricity meters into one

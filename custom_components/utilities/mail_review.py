@@ -5,7 +5,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from importlib import import_module
-from typing import Literal
+from typing import Literal, NotRequired, TypedDict
 
 from aiohttp import ClientError, web
 from homeassistant.auth.models import User
@@ -17,6 +17,14 @@ from .const import MAX_MAIL_DOCUMENT_BYTES
 from .http import loaded_entry
 
 type Outcome = Literal["not_bill", "pending", "imported", "duplicate", "archived"]
+
+
+class ScanResult(TypedDict):
+    status: Outcome
+    review_id: str | None
+    problem: NotRequired[dict[str, str]]
+
+
 type ScanDocument = tuple[tuple[str, ...], bytes]
 type DocumentReader = Callable[
     [HomeAssistant, User, str, str, int], Awaitable[ScanDocument]
@@ -107,7 +115,7 @@ async def _route(
     pdf: bytes,
     *,
     user: User | None = None,
-) -> tuple[Outcome, str | None]:
+) -> ScanResult:
     source({"instance_id": instance_id, "item_id": item_id, "revision": revision})
     entry = loaded_entry(hass)
     if entry is None:
@@ -137,6 +145,19 @@ async def _route(
     ):
         raise web.HTTPForbidden
     if response.status == 409:
+        try:
+            problem = response.json()
+        except ValueError:
+            problem = None
+        if isinstance(problem, dict) and problem.get("error_code") in (
+            "scan_pdf_changed",
+            "scan_ocr_changed",
+        ):
+            raise web.HTTPConflict(
+                text=json.dumps(problem),
+                content_type="application/json",
+                headers={"Cache-Control": "no-store"},
+            )
         raise web.HTTPConflict(
             reason="This Mail revision has conflicting source evidence"
         )
@@ -151,18 +172,19 @@ async def _route(
     outcome = data.get("status")
     review = data.get("review_id")
     if outcome == "not_bill" and review is None:
-        return "not_bill", None
+        return {"status": "not_bill", "review_id": None}
     if not isinstance(review, str) or not re.fullmatch(r"[0-9a-f]{64}", review):
         raise web.HTTPBadGateway
-    if outcome == "pending":
-        return "pending", review
-    if outcome == "imported":
-        return "imported", review
-    if outcome == "duplicate":
-        return "duplicate", review
-    if outcome == "archived":
-        return "archived", review
-    raise web.HTTPBadGateway
+    if outcome not in ("pending", "imported", "duplicate", "archived"):
+        raise web.HTTPBadGateway
+    result: ScanResult = {"status": outcome, "review_id": review}
+    if outcome == "pending" and (problem := data.get("problem")) is not None:
+        if not isinstance(problem, dict) or not all(
+            isinstance(problem.get(key), str) for key in ("code", "message")
+        ):
+            raise web.HTTPBadGateway
+        result["problem"] = {"code": problem["code"], "message": problem["message"]}
+    return result
 
 
 async def async_route_automatic_mail_scan(
@@ -174,13 +196,13 @@ async def async_route_automatic_mail_scan(
     pdf: bytes,
 ) -> Outcome:
     """In-process hook for Mail's revision-checked integration actor."""
-    result, _review = await _route(hass, instance_id, item_id, revision, pages, pdf)
-    return result
+    result = await _route(hass, instance_id, item_id, revision, pages, pdf)
+    return result["status"]
 
 
 async def async_route_mail_scan(
     hass: HomeAssistant, user: User, instance_id: str, item_id: str, revision: int
-) -> tuple[Outcome, str | None]:
+) -> ScanResult:
     """Resolve the browser's selected scan against Mail using the actual HA user."""
     if "ha_mail" not in hass.config.components:
         raise web.HTTPServiceUnavailable(reason="Mail is unavailable")

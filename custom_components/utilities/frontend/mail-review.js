@@ -20,7 +20,7 @@ const reasons = {
 };
 const statuses = {
   pending: 'Needs review', imported: 'Bill imported',
-  duplicate: 'Paper copy attached to an existing bill', archived: 'Archived',
+  duplicate: 'Already recorded. Paper copy attached to the existing bill.', archived: 'Archived',
 };
 
 function element(tag, label) {
@@ -177,6 +177,13 @@ class UtilitiesMailReview extends HTMLElement {
     });
     signal.throwIfAborted();
     if (!response.ok) {
+      if ((response.status === 400 || response.status === 409) && path.startsWith(base)) {
+        const issue = await response.json().catch(() => null);
+        if (typeof issue?.message === 'string' && issue.message.length <= 400
+            && /^(scan_|bill_|invalid_(bill_|due_|printed_)|linked_account_|wrong_bill_|missing_(issuer|issue_|bill_))/.test(issue.error_code)) {
+          throw new Error(issue.message);
+        }
+      }
       const messages = {
         400: 'Check the printed facts and the paper account number.',
         403: 'An active Home Assistant administrator is required.',
@@ -295,7 +302,7 @@ class UtilitiesMailReview extends HTMLElement {
       first ??= review;
       card.append(review);
       if (row.draft.issued_on) card.append(element('p', row.draft.issued_on));
-      if (row.reason) card.append(element('p', reasons[row.reason]));
+      if (row.problem?.message || row.reason) card.append(element('p', row.problem?.message ?? reasons[row.reason]));
       rows.append(card);
     }
     const next = result.next_page;
@@ -346,7 +353,7 @@ class UtilitiesMailReview extends HTMLElement {
     choices.className = 'actions';
     choices.append(this.#originalAction(card, choices, `${base}/reviews/${row.id}/document`, signal));
     card.append(title, choices);
-    if (row.reason) card.append(element('p', reasons[row.reason]));
+    if (row.problem?.message || row.reason) card.append(element('p', row.problem?.message ?? reasons[row.reason]));
     if (row.bill_id) card.append(element('p', 'The original PDF was added to the matching bill’s source documents.'));
     this.#contents.append(card);
     title.focus();

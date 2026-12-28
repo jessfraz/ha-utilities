@@ -136,6 +136,27 @@ baseline. An actual zero is valid, a missing interval is not. The latest
 day must be within seven days. Portal imports can arrive days after usage.
 The alert is off until configured.
 
+## Insights
+
+After upgrading, run a full sync on the existing Edison connection once to
+refresh historical statement facts. **Insights** compares each statement’s
+electricity usage to the same service’s readings in Pacific time, including
+meter exchanges and both daylight-saving transitions. A difference of up to
+1 kWh allows for rounding. Missing or overlapping intervals are called out,
+not filled with zeroes. An unavailable comparison is not a billing error.
+
+Compare billing days, daily use and the residual cost change. Explore the
+hourly pattern, overnight changes, and moving part of the peak load to a
+different time. The next-cycle estimate needs at least seven complete days
+and recent readings. Plan comparisons use illustrative bundled SCE rates and
+an optional baseline allowance, not a tariff quote or a change to service.
+Water and propane histories use only quantities reported on bills.
+
+The read-only `GET /v1/electricity` endpoint requires `account`, `service`,
+`from` and `to` (inclusive UTC dates, at most 400 days). It returns start
+and end Unix seconds and integer Wh. Above 40,000 intervals, request smaller
+windows. Results are never silently truncated.
+
 ## Paper bills from Mail
 
 In Home Assistant, open **Paper bills** in Utilities or **Review in Utilities**
@@ -150,6 +171,37 @@ Utilities attaches a second copy to a matching bill even when its PDF differs.
 It records no payments from balances printed on a bill. SCE stays with Bayou,
 Waste Management copies are archived, and new Starlink service allocations
 stay with the collector.
+
+The CLI uses the same administrator-only review queue. Keep both files
+private. A scan reference contains only `instance_id`, `item_id` and a
+positive `revision`. Home Assistant resolves the original from Mail. The
+native service does not accept a reference in place of the original.
+
+```sh
+fetch-home-assistant ha-utilities --transport ha --json mail-bills scan scan.json
+fetch-home-assistant ha-utilities --transport ha --json mail-bills list --status pending
+fetch-home-assistant ha-utilities --transport ha --json mail-bills origins
+fetch-home-assistant ha-utilities --transport ha --json mail-bills get "$review"
+fetch-home-assistant ha-utilities --transport ha --json mail-bills review "$review" --input decision.json
+```
+
+Pass `next_page` back as `--page` until null. For an import, set `action` to
+`import` and include `origin_id`, `printed_account`, `remember_account` and
+the verified `draft` from the review. Dates are ISO dates and `end_exclusive`
+is the day after the final service day. To retain only the original, use
+`{"action":"archive"}`. Never paste a PDF, OCR text or an account number on
+the command line. Check the imported revision, totals and source digests
+with the administrator command `bills details BILL_ID`. No model or mailbox credentials are needed by Utilities.
+
+A repeated PDF with the same OCR in the same Mail instance returns its
+existing review. A changed document at a pinned revision is a conflict.
+A matching bill can gain evidence but not another charge, regardless of
+which copy arrived first. Matching uses the account, statement reference
+and, for Spectrum, the billing cycle, never the amount alone. `duplicate`
+means already recorded. `pending` means the original was retained but no
+bill was written. Check `problem.code` and `problem.message` before retrying.
+HTTP rejections use `error_code` and `message`; the CLI uses `error` and
+`message`. Check the saved review after any interrupted write.
 
 ## Import billing records
 

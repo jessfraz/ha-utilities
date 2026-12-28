@@ -270,3 +270,70 @@ dialog > .connection-body { padding-top: 24px; }
   .billed-usage-table td:nth-child(3) { grid-area: quantity; }
   .billed-usage-table td:nth-child(4) { grid-area: source; }
 }
+
+/* Utility insights. Use the same panels, type and theme as Overview. */
+.insights, .ins-summary { font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.insights {
+  --ins-meter: light-dark(#007b70, #55d1c0);
+  --ins-billed: light-dark(#3474bc, #7bb2fa);
+  --ins-peak: light-dark(#bd6117, #ffac56);
+}
+.insights .two-column { align-items: start; }
+.ins-body, .ins-stack, .ins-rates, .ins-shift, .ins-night { display: grid; gap: 16px; }
+.ins-body > *, .ins-stack > *, .ins-tools > *, .ins-selected, .ins-grid > * { min-width: 0; }
+.ins-stack { gap: 24px; }
+.ins-tools, .ins-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.ins-tools { margin-bottom: 20px; }
+.ins-row, .ins-overview { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.ins-note, .ins-caption { margin: 0; color: var(--muted); font-size: 13px; }
+.ins-caption { min-height: 24px; color: var(--ink); font-weight: 550; }
+.ins-summary, .ins-selected > .ins-note { margin-bottom: 24px; }
+.ins-summary .ins-overview + .ins-overview { border-top: 1px solid var(--line); }
+.ins-overview .ins-copy { flex: 1 1 260px; }
+.ins-copy { display: grid; gap: 4px; text-align: left; }
+.ins-metric { display: grid; gap: 6px; }
+.ins-metric > span { color: var(--muted); font-size: 13px; }
+.ins-metric > strong { font-size: clamp(21px, 2.25vw, 28px); line-height: 1.15; font-weight: 630; letter-spacing: -.035em; }
+.ins-pair { display: grid; gap: 8px; }
+.ins-track { border-radius: 6px; height: 9px; overflow: hidden; background: var(--soft); }
+.ins-track > span { display: block; height: 100%; background: var(--ins-meter); border-radius: 6px; }
+.ins-billed > span { background: var(--ins-billed); }
+.ins-peak > span { background: var(--ins-peak); }
+.ins-forecast { height: 15px; background: repeating-linear-gradient(120deg, var(--soft) 0 3px, color-mix(in srgb, var(--ins-meter) 28%, var(--paper)) 3px 6px); }
+.ins-forecast span { border-radius: 0; }
+.ins-bills li { flex-wrap: wrap; align-items: center; padding-block: 10px 16px; border-bottom: 1px solid var(--line); }
+.ins-bills li .ins-copy { flex: 1 1 174px; }
+.ins-bills .text-action { text-align: start; justify-self: start; white-space: normal; font-size: 14px; }
+.ins-bills .ins-track { margin-top: 6px; height: 5px; }
+.ins-bills p { margin: 0; }
+.ins-body h3 { margin: 8px 0 0; }
+.ins-box { border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+.ins-hours { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 3px; height: 136px; background: repeating-linear-gradient(transparent 0 33px, var(--line) 33px 34px); }
+.ins-hours > div { display: flex; align-items: flex-end; }
+.ins-hours span { width: 100%; background: var(--ins-meter); border-radius: 3px 3px 0 0; }
+.ins-hours .is-peak span { background: var(--ins-peak); }
+.ins-axis { display: grid; grid-template-columns: repeat(4, 1fr); padding-top: 8px; }
+.ins-map .ins-axis { padding-left: 36px; }
+.ins-axis, .ins-mapline > span { font-size: 11px; color: var(--muted); }
+.ins-matrix { display: grid; gap: 2px; }
+.ins-mapline { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)); gap: 2px; align-items: center; }
+.ins-mapline > button {
+  width: 100%; min-width: 0; min-height: 30px; height: 100%; padding: 0; border: 0; border-radius: 3px;
+  background: color-mix(in srgb, var(--ins-meter) var(--level, 0%), var(--paper));
+}
+.ins-mapline > button:is(:hover,[aria-pressed="true"]) { outline: 2px solid var(--ink); outline-offset: -1px; }
+.ins-mapline > button:focus-visible { outline: 3px solid var(--focus); outline-offset: 1px; z-index: 1; }
+.ins-night { border-top: 1px solid var(--line); padding-top: 16px; gap: 8px; }
+.ins-slider input { accent-color: var(--ins-meter); min-height: 44px; padding: 0; margin: 0; }
+.ins-method summary { display: list-item; min-height: 44px; padding: 12px 0; cursor: pointer; font-weight: 570; }
+.ins-method p { padding-bottom: 10px; }
+.ins-method a { white-space: normal; display: inline-flex; align-items: center; }
+@media (max-width: 600px) {
+  .ins-tools { grid-template-columns: minmax(0, 1fr); }
+  .ins-body, .ins-overview { padding: 16px; }
+  .ins-mapline { gap: 1px; }
+  .ins-grid { gap: 8px; }
+  .ins-stack { gap: 16px; }
+  .ins-body .ins-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr)); }
+  .ins-overview { gap: 12px; }
+}

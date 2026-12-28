@@ -479,3 +479,270 @@ async fn provider_policies_and_unrelated_mail_preserve_ledger_and_source_scope()
     assert_eq!(records, 0);
     app.close().await;
 }
+
+#[tokio::test]
+async fn one_document_has_one_review_even_with_concurrent_mail_ids() {
+    let app = App::start().await;
+    let mailbox = Uuid::now_v7();
+    let first = paper(mailbox, "a", 6, "20.00");
+    let mut copy = paper(mailbox, "b", 6, "20.00");
+    copy.pdf.clone_from(&first.pdf);
+    let (one, two) = tokio::join!(intake(&app, &first), intake(&app, &copy));
+    assert_eq!(one.review_id, two.review_id);
+    let id = one.review_id.unwrap();
+    let queue: MailReviewPage = request(&app, "mail-bills")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(queue.items.len(), 1);
+    post(&app, &format!("mail-bills/reviews/{id}/review"))
+        .json(&MailReviewDecision::Archive)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    for source in [&first, &copy] {
+        assert_eq!(intake(&app, source).await.status, ReviewStatus::Archived);
+    }
+    copy.pdf = STANDARD.encode("%PDF-1.4 replacement");
+    assert_eq!(
+        post(&app, "mail-bills/intake")
+            .json(&copy)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    app.close().await;
+}
+
+async fn bills(app: &App) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM imported_records WHERE account_id=? AND kind='bill'")
+        .bind(ORIGIN)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn one_statement_survives_different_references_retries_and_conflicts() {
+    let app = App::start().await;
+    let numbered = bill(5, 5_000, BillReference::InvoiceNumber("Ref123".to_owned()));
+    let cycle = bill(
+        5,
+        5_000,
+        BillReference::StatementCycle("2026-05".to_owned()),
+    );
+    let (a, b) = tokio::join!(
+        digital(&app, numbered.clone(), b"download"),
+        digital(&app, cycle.clone(), b"statement")
+    );
+    a.error_for_status().unwrap();
+    b.error_for_status().unwrap();
+    assert_eq!(bills(&app).await, 1);
+    let mut changed = numbered.clone();
+    changed.reference = BillReference::StatementNumber("ref123".to_owned());
+    digital(&app, changed.clone(), b"another copy")
+        .await
+        .error_for_status()
+        .unwrap();
+    assert_eq!(bills(&app).await, 1);
+    changed.issued_on = date("2026-05-11");
+    changed.reference = BillReference::InvoiceNumber("unexpected".to_owned());
+    assert_eq!(
+        digital(&app, changed, b"changed date").await.status(),
+        StatusCode::CONFLICT
+    );
+    let mut changed = numbered;
+    changed.totals.amount_due_minor = Some(5_001);
+    changed.reference = BillReference::InvoiceNumber("changed".to_owned());
+    assert_eq!(
+        digital(&app, changed, b"changed amount").await.status(),
+        StatusCode::CONFLICT
+    );
+    // Equal dollars are not identity across billing periods.
+    digital(
+        &app,
+        bill(6, 5_000, BillReference::InvoiceNumber("Ref456".to_owned())),
+        b"next cycle",
+    )
+    .await
+    .error_for_status()
+    .unwrap();
+    assert_eq!(bills(&app).await, 2);
+    app.close().await;
+}
+
+#[tokio::test]
+async fn one_batch_cannot_insert_a_cycle_twice() {
+    let app = App::start().await;
+    let mut first = bill(5, 5_000, BillReference::InvoiceNumber("Ref123".to_owned()));
+    let document = b"first statement";
+    app.store
+        .put_document("demo", &digest(document), document)
+        .await
+        .unwrap();
+    first.sources = vec![SourceRef {
+        sha256: digest(document),
+        role: SourceRole::Invoice,
+        pages: vec![],
+    }];
+    let mut second = first.clone();
+    second.reference = BillReference::StatementCycle("2026-05".to_owned());
+    let request = ImportRequest {
+        account: account(),
+        currency: "USD".to_owned(),
+        records: vec![ImportRecord::Bill(first), ImportRecord::Bill(second)],
+    };
+    assert_eq!(
+        post(&app, "imports")
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(bills(&app).await, 0);
+    app.close().await;
+}
+
+#[tokio::test]
+async fn disagreement_on_issue_day_does_not_create_another_paper_bill() {
+    let app = App::start().await;
+    let mut original = bill(5, 5_000, BillReference::InvoiceNumber("Ref123".to_owned()));
+    original.issued_on = date("2026-05-11");
+    digital(&app, original, b"electronic statement")
+        .await
+        .error_for_status()
+        .unwrap();
+    let outcome = intake(&app, &paper(Uuid::now_v7(), "statement", 5, "50.00")).await;
+    let id = outcome.review_id.unwrap();
+    let saved: MailReview = post(&app, &format!("mail-bills/reviews/{id}/review"))
+        .json(&MailReviewDecision::Import {
+            origin_id: ORIGIN.to_owned(),
+            printed_account: PRINTED_ACCOUNT.to_owned(),
+            draft: review(&app, &id).await.draft,
+            remember_account: false,
+        })
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved.reason, Some(ReviewReason::SourceConflict));
+    assert_eq!(saved.status, ReviewStatus::Pending);
+    let reason = saved.problem.unwrap();
+    assert_eq!(reason.code.code(), "bill_issue_date_conflict");
+    assert!(reason.message.contains("No bill changed."));
+    assert_eq!(reason.message, reason.code.to_string());
+    assert_eq!(bills(&app).await, 1);
+    app.close().await;
+}
+
+#[tokio::test]
+async fn rejected_statement_explains_the_field_and_leaks_no_source_values() {
+    let app = App::start().await;
+    let current = bill(
+        5,
+        5_000,
+        BillReference::InvoiceNumber("private-ref".to_owned()),
+    );
+    digital(&app, current.clone(), b"original")
+        .await
+        .error_for_status()
+        .unwrap();
+    for (field, code) in [
+        ("amount due", "bill_amount_conflict"),
+        ("due date", "bill_due_date_conflict"),
+        ("issue date", "bill_issue_date_conflict"),
+        ("billing period", "bill_period_conflict"),
+    ] {
+        let mut changed = current.clone();
+        match field {
+            "amount due" => changed.totals.amount_due_minor = Some(7_123),
+            "due date" => changed.due_on = Some(date("2026-06-14")),
+            "issue date" => changed.issued_on = date("2026-05-14"),
+            _ => changed.period.as_mut().unwrap().start = date("2026-05-09"),
+        }
+        let response = digital(&app, changed, b"private second copy").await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["error_code"], code);
+        let message = body["message"].as_str().unwrap().to_lowercase();
+        assert!(
+            message.contains(field) && message.contains("no bill"),
+            "{message}"
+        );
+        assert!(!body.to_string().contains("private"));
+        assert!(!body.to_string().contains("7123"));
+    }
+    assert_eq!(bills(&app).await, 1);
+    app.close().await;
+}
+
+#[tokio::test]
+async fn batch_rejections_name_the_duplicate_or_invalid_field_before_saving() {
+    let app = App::start().await;
+    let mut original = bill(5, 100, BillReference::StatementCycle("2026-05".to_owned()));
+    original.sources.push(SourceRef {
+        sha256: digest(b"fixture"),
+        pages: vec![],
+        role: SourceRole::Invoice,
+    });
+    for (issue, code) in [
+        ("duplicate", "duplicate_bill_in_request"),
+        ("missing period", "missing_bill_period"),
+        ("invalid period", "invalid_bill_period"),
+        ("cycle", "invalid_statement_cycle"),
+        ("empty total", "missing_bill_total"),
+        ("account window", "outside_bill_window"),
+    ] {
+        let mut value = original.clone();
+        let mut records = vec![];
+        match issue {
+            "duplicate" => records.push(ImportRecord::Bill(value.clone())),
+            "missing period" => value.period = None,
+            "invalid period" => value.period.as_mut().unwrap().end_exclusive = value.issued_on,
+            "cycle" => value.reference = BillReference::StatementCycle("2026-06".to_owned()),
+            "empty total" => value.totals = BillTotals::default(),
+            _ => value.period.as_mut().unwrap().start = date("2020-01-01"),
+        }
+        records.push(ImportRecord::Bill(value));
+        let response = post(&app, "imports")
+            .json(&ImportRequest {
+                account: account(),
+                currency: "USD".to_owned(),
+                records,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            if issue == "duplicate" {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            }
+        );
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["error_code"], code, "{issue}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("No bill changed.")
+        );
+    }
+    assert_eq!(bills(&app).await, 0);
+    app.close().await;
+}

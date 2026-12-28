@@ -263,6 +263,49 @@ impl Store {
         })
     }
 
+    /// One indexed snapshot for a year of quarter-hour readings, rather than
+    /// hundreds of HTTP pages that might span a refresh. Never truncate a cycle.
+    pub async fn electricity(
+        &self,
+        deployment: &str,
+        query: &ElectricityQuery,
+    ) -> Result<Vec<ElectricityInterval>, StoreError> {
+        let binding = self.binding(deployment, &query.account).await?;
+        if binding.provider != ProviderId::Bayou
+            || !binding
+                .services
+                .iter()
+                .any(|s| s.id == query.service && s.kind == ServiceKind::Electricity)
+        {
+            return Err(StoreError::InvalidQuery);
+        }
+        let mut sql = electricity_sql(query)?;
+        let rows = sql.build().fetch_all(&self.pool).await?;
+        if rows.len() > MAX_ELECTRICITY_INTERVALS {
+            return Err(StoreError::InvalidQuery);
+        }
+        rows.into_iter()
+            .map(|row| {
+                let reading: Usage = serde_json::from_str(row.try_get("payload")?)?;
+                if reading.account_id != query.account
+                    || reading.service_id != query.service
+                    || reading.unit != UsageUnit::Wh
+                    || !reading.quantity.is_integer()
+                    || reading.start.timestamp_subsec_nanos() != 0
+                    || reading.end.timestamp_subsec_nanos() != 0
+                {
+                    return Err(StoreError::InvalidObservation);
+                }
+                Ok(ElectricityInterval {
+                    start: reading.start.timestamp(),
+                    end: reading.end.timestamp(),
+                    wh: i64::try_from(reading.quantity)
+                        .map_err(|_| StoreError::InvalidObservation)?,
+                })
+            })
+            .collect()
+    }
+
     pub async fn bill(&self, id: &str, accounts: &[String]) -> Result<Bill, StoreError> {
         let mut query = QueryBuilder::<Sqlite>::new(queries::BILL_PREFIX);
         query.push_bind(id).push(" AND account_id IN (");
@@ -610,6 +653,25 @@ fn source_time(observation: &Observation) -> Option<DateTime<Utc>> {
     }
 }
 
+const MAX_ELECTRICITY_INTERVALS: usize = 40_000;
+
+fn electricity_sql(query: &ElectricityQuery) -> Result<QueryBuilder<Sqlite>, StoreError> {
+    if !(0..400).contains(&(query.to - query.from).num_days()) {
+        return Err(StoreError::InvalidQuery);
+    }
+    let filter = ListQuery {
+        account: Some(query.account.clone()),
+        service: Some(query.service.clone()),
+        from: Some(query.from),
+        to: Some(query.to),
+        ..ListQuery::default()
+    };
+    let (mut sql, _) = list_sql("usage", &filter, std::slice::from_ref(&query.account))?;
+    sql.push(" LIMIT ")
+        .push_bind((MAX_ELECTRICITY_INTERVALS + 1) as i64);
+    Ok(sql)
+}
+
 /// The same builder is exercised by the query-plan test, with real bound parameters.
 pub fn list_sql<'a>(
     kind: &str,
@@ -898,8 +960,8 @@ mod tests {
         config::Config,
         models::*,
         store::{
-            Store, StoreError, bind_accounts, freshness_sql, list_sql, manual_freshness_sql,
-            queries, summary_sql,
+            Store, StoreError, bind_accounts, electricity_sql, freshness_sql, list_sql,
+            manual_freshness_sql, queries, summary_sql,
         },
         utility::SyncPage,
     };
@@ -976,6 +1038,7 @@ mod tests {
                         currency: "USD".to_owned(),
                     },
                     new_charges: None,
+                    electricity: None,
                     reported_quantities: vec![],
                     outstanding_balance: None,
                     source_status: None,
@@ -1073,6 +1136,20 @@ mod tests {
                 explain("keyset_page", &store, sql.build()).await;
             }
         }
+        let mut electricity = electricity_sql(&ElectricityQuery {
+            account: "demo-energy".to_owned(),
+            service: "demo-electric".to_owned(),
+            from: start.date_naive(),
+            to: now.date_naive(),
+        })
+        .unwrap();
+        let plans = explain("electricity", &store, electricity.build()).await;
+        assert!(plans.iter().any(|p| p.contains("INDEX")));
+        assert!(
+            !plans
+                .iter()
+                .any(|p| p.contains("SCAN observations") || p.contains("TEMP B-TREE"))
+        );
         let mut summary = summary_sql(&accounts);
         explain("summary", &store, summary.build()).await;
         let mut freshness = freshness_sql(&accounts);
@@ -1457,6 +1534,7 @@ mod tests {
                 currency: binding.currency.clone(),
             },
             new_charges: None,
+            electricity: None,
             reported_quantities: vec![],
             outstanding_balance: None,
             source_status: None,

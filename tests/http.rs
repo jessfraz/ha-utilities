@@ -324,3 +324,81 @@ async fn native_login_cookie_is_http_only_and_cross_origin_mutations_fail() {
     assert_eq!(page.headers()["cache-control"], "no-store");
     app.close().await;
 }
+
+#[tokio::test]
+async fn electricity_history_is_private_bounded_and_not_truncated_to_one_page() {
+    let app = support::App::start().await;
+    let binding = &app.config.accounts[1];
+    let start = "2026-04-01T00:00:00Z"
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .unwrap();
+    let observations = (0..300)
+        .map(|i| {
+            let time = start + chrono::Duration::minutes(i * 15);
+            Observation::Usage(Usage {
+                id: format!("demo-electric:{i}"),
+                account_id: binding.id.clone(),
+                service_id: binding.services[0].id.clone(),
+                start: time,
+                end: time + chrono::Duration::minutes(15),
+                quantity: i.into(),
+                unit: UsageUnit::Wh,
+                observed_at: chrono::Utc::now(),
+            })
+        })
+        .collect();
+    app.store
+        .ingest(
+            binding,
+            &ha_utilities::utility::SyncPage {
+                observations,
+                coverage: vec![],
+                continuation: None,
+            },
+        )
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let base = format!("{}/v1/electricity", app.url);
+    let valid =
+        format!("{base}?account=demo-energy&service=demo-electric&from=2026-04-01&to=2026-04-03");
+    assert_eq!(
+        client.get(&valid).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for invalid in [
+        base,
+        valid.replace("demo-energy", "demo-wm"),
+        valid.replace("demo-electric", "unknown"),
+        valid.replace("2026-04-03", "2028-04-01"),
+        valid.replace("2026-04-03", "2026-03-31"),
+    ] {
+        assert_eq!(
+            client
+                .get(invalid)
+                .bearer_auth(support::TOKEN)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let response = client
+        .get(valid)
+        .bearer_auth(support::TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    let rows: Vec<serde_json::Value> = response.json().await.unwrap();
+    assert_eq!(rows.len(), 288);
+    assert_eq!(
+        rows[0],
+        serde_json::json!({"start":start.timestamp(),"end":start.timestamp()+900,"wh":0})
+    );
+    assert_eq!(rows[287]["wh"], 287);
+    app.close().await;
+}
