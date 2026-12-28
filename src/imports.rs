@@ -1,5 +1,6 @@
 //! Typed facts prepared by the collector, with references to original evidence.
 use crate::{
+    bill_problem::BillProblem,
     config::{AccountBinding, ServiceBinding, valid_id},
     models::{
         Balance, Bill, Money, Observation, Payment, ProviderId, ReportedQuantity,
@@ -18,6 +19,8 @@ pub const MAX_IMPORT_REQUEST_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
+    #[error(transparent)]
+    Bill(#[from] crate::bill_problem::BillProblem),
     #[error("invalid import request")]
     Invalid,
     #[error("import binding conflicts with a saved account")]
@@ -538,6 +541,9 @@ impl ImportRequest {
         for record in &self.records {
             record.validate(&self.account)?;
             if !ids.insert(record.id(&self.account.id)?) {
+                if matches!(record, ImportRecord::Bill(_)) {
+                    return Err(BillProblem::DuplicateBillInRequest.into());
+                }
                 return Err(ImportError::Invalid);
             }
         }
@@ -726,19 +732,33 @@ impl ImportRecord {
                             )
                         && !bill.charges.is_empty()
                         && bill.charges.iter().all(|line| line.service_id.is_some()));
-                scoped
-                    && reference_ok(&bill.reference)
-                    && match &bill.reference {
-                        BillReference::StatementCycle(cycle) => {
-                            bill.period.is_some()
-                                && bill.issued_on.format("%Y-%m").to_string() == *cycle
-                        }
-                        _ => true,
+                if !scoped {
+                    return Err(BillProblem::InvalidServiceScope.into());
+                }
+                if let BillReference::StatementCycle(cycle) = &bill.reference {
+                    if !reference_ok(&bill.reference)
+                        || bill.issued_on.format("%Y-%m").to_string() != *cycle
+                    {
+                        return Err(BillProblem::InvalidStatementCycle.into());
                     }
-                    && total.is_some()
-                    && bill.issued_on >= account.start_on
-                    && bill.period.is_none_or(period_ok)
-                    && bill.services.len() <= 64
+                    if bill.period.is_none() {
+                        return Err(BillProblem::MissingBillPeriod.into());
+                    }
+                } else if !reference_ok(&bill.reference) {
+                    return Err(BillProblem::InvalidImportReference.into());
+                }
+                if total.is_none() {
+                    return Err(BillProblem::MissingBillTotal.into());
+                }
+                if bill.issued_on < account.start_on
+                    || bill.period.is_some_and(|p| p.start < account.start_on)
+                {
+                    return Err(BillProblem::OutsideBillWindow.into());
+                }
+                if bill.period.is_some_and(|p| p.start >= p.end_exclusive) {
+                    return Err(BillProblem::InvalidBillPeriod.into());
+                }
+                bill.services.len() <= 64
                     && bill.charges.len() <= 500
                     && bill.charges.iter().all(|line| {
                         text(&line.label, 240)
@@ -976,6 +996,7 @@ impl ImportRecord {
                         .ok_or(ImportError::Invalid)?,
                 ),
                 new_charges: value.totals.new_charges_minor.map(money),
+                electricity: None,
                 reported_quantities: value
                     .services
                     .iter()

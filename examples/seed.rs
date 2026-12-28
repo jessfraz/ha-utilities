@@ -33,6 +33,7 @@ async fn main() -> anyhow::Result<()> {
                     currency: "USD".to_owned(),
                 },
                 new_charges: None,
+                electricity: None,
                 reported_quantities: vec![],
                 outstanding_balance: if binding.provider == ProviderId::Bayou {
                     Some(Money {

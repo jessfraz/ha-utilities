@@ -6,6 +6,7 @@ import os
 from datetime import datetime, time, timedelta
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -250,6 +251,7 @@ async def test_actual_cli_ha_consolidation_replays_without_recreating_accounts(
     hass: HomeAssistant,
     web_backend: WebBackend,
     hass_client: ClientSessionGenerator,
+    hass_user_token: str,
     hass_access_token: str,
     tmp_path: Path,
 ) -> None:
@@ -358,6 +360,17 @@ async def test_actual_cli_ha_consolidation_replays_without_recreating_accounts(
         )
         assert response.status == 200
         revision = text(record(record(await response.json())["bill"])["revision"])
+    reader = await hass_client(hass_user_token)
+    assert (await reader.get(f"{prefix}/bills/{deleted_id}/details")).status == 403
+    result, stdout, stderr = await run_cli(
+        [*arguments[:-2], "bills", "details", deleted_id]
+    )
+    assert result == 0, stderr.decode()
+    details = record(record(json.loads(stdout))["bill"])
+    assert details["revision"] == revision and details["id"] == deleted_id
+    sources = record(details["record"])["sources"]
+    assert isinstance(sources, list) and len(sources) == 1
+    assert record(sources[0])["sha256"] == source_digest
     arguments = arguments[:-2] + [
         "purge-imported-bill",
         deleted_id,
@@ -670,3 +683,58 @@ async def test_paper_bill_handoff_retains_original_for_admin_review(
     assert record(await filed.json())["status"] == "archived"
     assert record(await (await admin.get(prefix)).json())["items"] == []
     assert await (await admin.get(f"{review_path}/document")).read() == pdf
+
+
+async def test_mail_cli_bridges_a_pinned_scan_and_reports_changed_evidence(
+    hass: HomeAssistant,
+    web_backend: WebBackend,
+    hass_client: ClientSessionGenerator,
+    hass_access_token: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await connect_backend(hass, web_backend)
+    admin = await hass_client(hass_access_token)
+    scope = {
+        "instance_id": "12345678-1111-4444-9999-123456789abc",
+        "item_id": "fixture",
+        "revision": 3,
+    }
+    pdf = b"%PDF-1.4 original private example"
+
+    async def read(
+        ha: HomeAssistant, user: object, instance: str, item: str, revision: int
+    ) -> tuple[tuple[str, ...], bytes]:
+        assert ha is hass and user is not None
+        assert (instance, item, revision) == tuple(scope.values())
+        return ("Spectrum\nAccount Number: 0000000042",), pdf
+
+    hass.config.components.add("ha_mail")
+    monkeypatch.setattr(
+        "custom_components.utilities.mail_review.import_module",
+        lambda name: SimpleNamespace(async_read_scan_document=read),
+    )
+    env = {
+        "HOME_ASSISTANT_URL": str(admin.make_url("/")).rstrip("/"),
+        "HOME_ASSISTANT_TOKEN": hass_access_token,
+    }
+    path = tmp_path / "scan.json"
+    await asyncio.to_thread(path.write_text, json.dumps(scope))
+    args = ["--transport", "home-assistant", "--json", "mail-bills", "scan", str(path)]
+    result, stdout, stderr = await run_cli(args, env)
+    assert result == 0 and stderr == b""
+    saved = record(json.loads(stdout))
+    assert saved["status"] == "pending"
+    assert record(saved["problem"])["code"] == "missing_issue_date"
+    pdf = b"%PDF-1.4 changed private example"
+    result, stdout, stderr = await run_cli(args, env)
+    assert result != 0 and stdout == b""
+    error = record(json.loads(stderr))
+    assert error["error"] == "scan_pdf_changed"
+    assert "No bill changed." in text(error["message"])
+    assert b"0000000042" not in stderr and pdf not in stderr
+    assert hass_access_token.encode() not in stderr
+    queue = record(await (await admin.get("/api/utilities/v1/mail-bills")).json())
+    items = queue["items"]
+    assert isinstance(items, list) and len(items) == 1
+    assert record(items[0])["id"] == saved["review_id"]

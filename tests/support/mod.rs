@@ -36,6 +36,7 @@ pub async fn populated(path: &Path) -> Store {
                     currency: "USD".to_owned(),
                 },
                 new_charges: None,
+                electricity: None,
                 reported_quantities: vec![],
                 outstanding_balance: None,
                 source_status: None,

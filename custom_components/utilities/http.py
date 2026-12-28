@@ -45,6 +45,8 @@ _ROUTES = (
         },
     ),
     (re.compile(rf"bills/{_RECORD_ID}|sync/{_ID}"), {"GET"}, set()),
+    (re.compile(rf"bills/(?!\.{{1,2}}/){_RECORD_ID}/details"), {"GET"}, set()),
+    (re.compile("electricity"), {"GET"}, {"account", "service", "from", "to"}),
     (re.compile("sync"), {"GET", "POST"}, set()),
     (re.compile("mail-bills"), {"GET"}, {"page", "status"}),
     (
@@ -151,6 +153,7 @@ class UtilitiesView(HomeAssistantView):
         admin = (
             request.method != "GET"
             or path.startswith(("connections", "mail-bills"))
+            or path.endswith("/details")
             or path == "providers/bayou/utilities"
         )
         if not await authorized(self._hass, entry, coordinator, user_id, admin=admin):
@@ -185,11 +188,11 @@ class UtilitiesView(HomeAssistantView):
                 scope = source(json.loads(payload))
             except ValueError, RecursionError:
                 raise web.HTTPBadRequest(reason="Invalid Mail reference") from None
-            result, review_id = await async_route_mail_scan(
+            result = await async_route_mail_scan(
                 self._hass, request["hass_user"], *scope
             )
             return web.json_response(
-                {"status": result, "review_id": review_id},
+                result,
                 headers={"Cache-Control": "no-store"},
             )
         mail_decision = path.startswith("mail-bills/") and path.endswith("/review")

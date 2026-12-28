@@ -119,6 +119,14 @@ fn store_error(error: StoreError) -> HttpError {
 fn import_error(error: ImportError) -> HttpError {
     use dropshot::ClientErrorStatusCode as S;
     match error {
+        ImportError::Bill(problem) => {
+            let status = if problem.invalid_input() {
+                S::BAD_REQUEST
+            } else {
+                S::CONFLICT
+            };
+            HttpError::for_client_error(Some(problem.code()), status, problem.to_string())
+        }
         ImportError::Invalid => fail(S::BAD_REQUEST, "invalid_import"),
         ImportError::Binding => fail(S::CONFLICT, "import_binding_conflict"),
         ImportError::MissingDocument => fail(S::BAD_REQUEST, "missing_source_document"),
@@ -634,6 +642,23 @@ async fn usage(
             .map_err(store_error)?,
     ))
 }
+
+/// Read one electric service's locally saved Wh intervals (up to 400 UTC days).
+#[endpoint {method=GET,path="/v1/electricity",tags=["utilities"]}]
+async fn electricity(
+    request: RequestContext<Arc<Context>>,
+    query: Query<ElectricityQuery>,
+) -> Result<PrivateOk<Vec<ElectricityInterval>>, HttpError> {
+    authorized(&request)?;
+    let ctx = request.context();
+    Ok(private(
+        ctx.store
+            .electricity(&ctx.config.deployment, &query.into_inner())
+            .await
+            .map_err(store_error)?,
+    ))
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct RecordPath {
     id: String,
@@ -1103,6 +1128,14 @@ async fn asset(
             static_response_with_cache(ha_app_ui::web_asset!("app.js"), javascript, app_cache)
         }
         "app.css" => static_response_with_cache(ha_app_ui::web_asset!("app.css"), css, app_cache),
+        "insights.js" => {
+            static_response_with_cache(ha_app_ui::web_asset!("insights.js"), javascript, app_cache)
+        }
+        "insight-model.js" => static_response_with_cache(
+            ha_app_ui::web_asset!("insight-model.js"),
+            javascript,
+            app_cache,
+        ),
         "connections.js" => static_response_with_cache(
             ha_app_ui::web_asset!("connections.js"),
             javascript,
@@ -1133,7 +1166,7 @@ async fn schema(request: RequestContext<Arc<Context>>) -> Result<Response<Body>,
 
 pub fn description() -> anyhow::Result<ApiDescription<Arc<Context>>> {
     let mut api = ApiDescription::new();
-    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 40] = [
+    let endpoints: [dropshot::ApiEndpoint<Arc<Context>>; 41] = [
         system.into(),
         health.into(),
         providers.into(),
@@ -1165,6 +1198,7 @@ pub fn description() -> anyhow::Result<ApiDescription<Arc<Context>>> {
         balances.into(),
         collections.into(),
         usage.into(),
+        electricity.into(),
         sync_request.into(),
         sync_latest.into(),
         sync_get.into(),

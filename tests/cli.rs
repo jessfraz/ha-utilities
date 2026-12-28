@@ -230,3 +230,97 @@ async fn actual_ingest_cli_checks_every_source_then_replays_without_duplicates()
     assert_eq!(page.items[0].total.minor_units, 8462);
     app.close().await;
 }
+
+#[tokio::test]
+async fn mail_cli_reads_queue_decides_once_and_explains_rejections() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use ha_utilities::mail_review::{MailReview, MailReviewPage, MailSubmission, ReviewStatus};
+    use serde_json::json;
+    let app = support::App::start().await;
+    let folder = app.directory.path();
+    let token = folder.join("token");
+    std::fs::write(&token, support::TOKEN).unwrap();
+    let execute = |args: &[&str]| {
+        let mut cli = Command::new(binary());
+        cli.args(["--url", &app.url, "--token-file"])
+            .arg(&token)
+            .args(["--json", "mail-bills"])
+            .args(args);
+        tokio::task::spawn_blocking(move || cli.output().unwrap())
+    };
+    let reference = json!({"instance_id":"12345678-1111-4444-9999-123456789abc","item_id":"fixture","revision":3});
+    let scan = folder.join("scan.json");
+    std::fs::write(&scan, reference.to_string()).unwrap();
+    let native = execute(&["scan", scan.to_str().unwrap()]).await.unwrap();
+    let error: CliError = serde_json::from_slice(&native.stderr).unwrap();
+    assert_eq!(error.error, "mail_scan_requires_home_assistant_transport");
+    std::fs::write(&scan, json!({"instance_id":reference["instance_id"],"item_id":"fixture","revision":3,"pdf":"private"}).to_string()).unwrap();
+    let invalid = execute(&["scan", scan.to_str().unwrap()]).await.unwrap();
+    assert!(!invalid.status.success());
+    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("private"));
+    let outcome = app
+        .store
+        .submit_mail_bill(
+            "demo",
+            MailSubmission {
+                source: serde_json::from_value(reference).unwrap(),
+                pages: vec!["Spectrum\nAccount Number: 000981003\nAmount Due: $51.00".to_owned()],
+                pdf: STANDARD.encode(b"%PDF-1.4 fixture"),
+                manual: true,
+            },
+        )
+        .await
+        .unwrap();
+    let id = outcome.review_id.unwrap();
+    let page = execute(&["list", "--status", "pending"]).await.unwrap();
+    let queue: MailReviewPage = serde_json::from_slice(&page.stdout).unwrap();
+    assert_eq!(queue.items.len(), 1);
+    assert_eq!(queue.items[0].id, id);
+    let get = execute(&["get", &id]).await.unwrap();
+    let review: MailReview = serde_json::from_slice(&get.stdout).unwrap();
+    assert_eq!(review.id, id);
+    assert!(review.problem.unwrap().message.contains("issue date"));
+    let origins = execute(&["origins"]).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&origins.stdout).unwrap(),
+        json!([])
+    );
+    let decision = folder.join("decision.json");
+    let args = ["review", &id, "--input", decision.to_str().unwrap()];
+    std::fs::write(
+        &decision,
+        json!({"action":"import","origin_id":"sample","printed_account":"111112222",
+        "draft":review.draft,"remember_account":false})
+        .to_string(),
+    )
+    .unwrap();
+    let reject = execute(&args).await.unwrap();
+    assert!(!reject.status.success());
+    let problem: serde_json::Value = serde_json::from_slice(&reject.stderr).unwrap();
+    assert_eq!(problem["error"], "scan_account_conflict");
+    assert!(
+        problem["message"]
+            .as_str()
+            .unwrap()
+            .contains("account number")
+    );
+    assert!(!problem.to_string().contains("111112222"));
+    assert!(!problem.to_string().contains("000981003"));
+    std::fs::write(&decision, r#"{"action":"archive"}"#).unwrap();
+    for _ in 0..2 {
+        let saved = execute(&args).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<MailReview>(&saved.stdout)
+                .unwrap()
+                .status,
+            ReviewStatus::Archived
+        );
+    }
+    assert!(
+        serde_json::from_slice::<MailReviewPage>(&execute(&["list"]).await.unwrap().stdout)
+            .unwrap()
+            .items
+            .is_empty()
+    );
+    app.close().await;
+}

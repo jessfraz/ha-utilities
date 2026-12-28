@@ -1,10 +1,16 @@
 //! Native and HA transports share the same typed local read model.
+use crate::bill_problem::BillProblem;
 use crate::imports::{
-    ImportAccountConsolidation, ImportAccountConsolidationReceipt, ImportBillPurge,
-    ImportBillPurgeReceipt, ImportReceipt, ImportRequest, MAX_DOCUMENT_BYTES,
+    BillDetails, ImportAccountConsolidation, ImportAccountConsolidationReceipt, ImportBillPurge,
+    ImportBillPurgeReceipt, ImportError, ImportReceipt, ImportRequest, MAX_DOCUMENT_BYTES,
     MAX_IMPORT_REQUEST_BYTES, valid_digest,
 };
+use crate::mail_review::{
+    MailIntakeResult, MailReview, MailReviewDecision, MailReviewOrigin, MailReviewPage,
+    ReviewStatus,
+};
 use crate::models::*;
+use ha_mail_reference::ScanReference;
 use reqwest::{
     Client as HttpClient, Method, Response, StatusCode,
     header::{AUTHORIZATION, HeaderValue},
@@ -22,16 +28,30 @@ pub enum Transport {
 #[derive(Debug, thiserror::Error, Serialize)]
 #[error("{message}")]
 pub struct ClientError {
-    pub error: &'static str,
+    pub error: String,
     pub message: String,
     pub status: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
 }
 impl ClientError {
+    fn bill(problem: BillProblem, status: Option<u16>) -> Self {
+        Self {
+            error: problem.code(),
+            message: problem.to_string(),
+            status,
+            request_id: None,
+        }
+    }
+    pub fn invalid_import(error: ImportError) -> Self {
+        match error {
+            ImportError::Bill(problem) => Self::bill(problem, None),
+            _ => Self::new("invalid_import", None),
+        }
+    }
     pub fn new(error: &'static str, status: Option<u16>) -> Self {
         Self {
-            error,
+            error: error.to_owned(),
             message: error.replace('_', " "),
             status,
             request_id: None,
@@ -147,7 +167,7 @@ impl Client {
             })
         }) {
             Some("connections") => "connection_changed",
-            Some("imports" | "documents") => "import_conflict",
+            Some("imports" | "documents" | "mail-bills") => "import_conflict",
             _ => "sync_busy",
         };
         let mut builder = self
@@ -164,6 +184,20 @@ impl Client {
             .map_err(|_| ClientError::new("service_unavailable", None))?;
         let status = response.status();
         if !status.is_success() {
+            // Never echo arbitrary upstream text, which may contain OCR, secrets
+            // or identifiers. Only render problem codes known to this client.
+            if conflict == "import_conflict" && matches!(status.as_u16(), 400 | 409 | 422) {
+                #[derive(serde::Deserialize)]
+                struct Rejected {
+                    error_code: BillProblem,
+                }
+                if let Ok(rejected) = Self::response_json::<Rejected>(response).await {
+                    return Err(ClientError::bill(
+                        rejected.error_code,
+                        Some(status.as_u16()),
+                    ));
+                }
+            }
             return Err(ClientError::new(
                 match status.as_u16() {
                     400 | 422 => "invalid_request",
@@ -238,6 +272,90 @@ impl Client {
     pub async fn bill(&self, id: &str) -> Result<Bill, ClientError> {
         self.get("bills", Some(id), None).await
     }
+    pub async fn bill_details(&self, id: &str) -> Result<BillDetails, ClientError> {
+        if matches!(id, "" | "." | "..") || id.len() > 500 {
+            return Err(ClientError::new("invalid_bill_id", None));
+        }
+        let mut url = self.endpoint("bills", Some(id), None)?;
+        url.path_segments_mut()
+            .map_err(|_| ClientError::new("invalid_url", None))?
+            .push("details");
+        self.request(Method::GET, url, None).await
+    }
+    pub async fn mail_bills(
+        &self,
+        status: ReviewStatus,
+        page: Option<&str>,
+    ) -> Result<MailReviewPage, ClientError> {
+        let mut url = self.endpoint("mail-bills", None, None)?;
+        let status =
+            serde_json::to_value(status).map_err(|_| ClientError::new("invalid_status", None))?;
+        url.query_pairs_mut().append_pair(
+            "status",
+            status
+                .as_str()
+                .ok_or_else(|| ClientError::new("invalid_status", None))?,
+        );
+        if let Some(cursor) = page {
+            url.query_pairs_mut().append_pair("page", cursor);
+        }
+        self.request(Method::GET, url, None).await
+    }
+    pub async fn mail_origins(&self) -> Result<Vec<MailReviewOrigin>, ClientError> {
+        self.get("mail-bills", Some("origins"), None).await
+    }
+    pub async fn scan_mail_bill(
+        &self,
+        scan: &ScanReference,
+    ) -> Result<MailIntakeResult, ClientError> {
+        if !matches!(self.transport, Transport::Ha) {
+            return Err(ClientError::new(
+                "mail_scan_requires_home_assistant_transport",
+                None,
+            ));
+        }
+        let body = serde_json::to_vec(scan)
+            .map_err(|_| ClientError::new("invalid_mail_reference", None))?;
+        let url = self.endpoint("mail-bills", Some("scan"), None)?;
+        self.request(Method::POST, url, Some(body)).await
+    }
+    fn mail_review_endpoint(&self, id: &str, decide: bool) -> Result<Url, ClientError> {
+        if !valid_digest(id) {
+            return Err(ClientError::new(
+                "expected_64_lowercase_hex_review_id",
+                None,
+            ));
+        }
+        let mut url = self.endpoint("mail-bills", Some("reviews"), None)?;
+        {
+            let mut path = url
+                .path_segments_mut()
+                .map_err(|_| ClientError::new("invalid_url", None))?;
+            path.push(id);
+            if decide {
+                path.push("review");
+            }
+        }
+        Ok(url)
+    }
+    pub async fn mail_review(&self, id: &str) -> Result<MailReview, ClientError> {
+        self.request(Method::GET, self.mail_review_endpoint(id, false)?, None)
+            .await
+    }
+    pub async fn review_mail_bill(
+        &self,
+        id: &str,
+        decision: &MailReviewDecision,
+    ) -> Result<MailReview, ClientError> {
+        let body = serde_json::to_vec(decision)
+            .map_err(|_| ClientError::new("invalid_mail_decision", None))?;
+        self.request(
+            Method::POST,
+            self.mail_review_endpoint(id, true)?,
+            Some(body),
+        )
+        .await
+    }
     pub async fn balances(&self, query: &ListQuery) -> Result<Page<Balance>, ClientError> {
         self.get("balances", None, Some(query)).await
     }
@@ -296,9 +414,7 @@ impl Client {
     }
 
     pub async fn import(&self, input: &ImportRequest) -> Result<ImportReceipt, ClientError> {
-        input
-            .validate()
-            .map_err(|_| ClientError::new("invalid_import", None))?;
+        input.validate().map_err(ClientError::invalid_import)?;
         let body =
             serde_json::to_vec(input).map_err(|_| ClientError::new("invalid_import", None))?;
         if body.len() > MAX_IMPORT_REQUEST_BYTES {

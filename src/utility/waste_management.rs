@@ -639,6 +639,7 @@ fn map_invoices(
             period_to: None,
             total: money(invoice.amount.minor()?, &response.currency),
             new_charges: None,
+            electricity: None,
             reported_quantities: vec![],
             outstanding_balance: balance,
             source_status: None,

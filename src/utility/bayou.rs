@@ -18,9 +18,10 @@ use url::Url;
 use crate::{
     config::{AccountBinding, BayouConfig, ServiceBinding, read_secret, valid_id},
     models::{
-        Bill, Capability, ConnectableUtility, ConnectionAccount, ConnectionAuthStatus,
-        ConnectionMeter, Coverage, CoverageState, LiveProvider, Money, Observation, ProviderId,
-        Service, ServiceKind, Usage, UsageUnit,
+        Bill, BilledElectricity, Capability, ConnectableUtility, ConnectionAccount,
+        ConnectionAuthStatus, ConnectionMeter, Coverage, CoverageState, ElectricityTariff,
+        ElectricityUtility, LiveProvider, Money, Observation, ProviderId, Service, ServiceKind,
+        Usage, UsageUnit,
     },
     utility::{
         Continuation, HistoryRequest, SyncPage, SyncRequest, SyncStage, Utility, UtilityError,
@@ -439,6 +440,7 @@ impl Bayou {
                 // explicit because supported utilities include Canadian bills.
                 total: money(total, &request.binding.currency),
                 new_charges: None,
+                electricity: bill.electricity(customer, &request.binding),
                 reported_quantities: vec![],
                 // Officially the PREVIOUS cycle's balance, not current due and
                 // absolutely not evidence that the present bill was settled.
@@ -1337,8 +1339,96 @@ struct WireBill {
     billing_period_to: Option<NaiveDate>,
     outstanding_balance: Option<i64>,
     total_amount: Option<i64>,
+    electricity_consumption: Option<i64>,
+    electricity_amount: Option<i64>,
     #[serde(default)]
-    meters: Vec<WireMeter>,
+    meters: Vec<WireBillMeter>,
+}
+
+// Bill meters are not the customer's meters. Never retain an address, meter
+// number, raw tariff label or provider attributes on the normalized bill.
+#[derive(Deserialize)]
+struct WireBillMeter {
+    id: String,
+    #[serde(rename = "type")]
+    kind: MeterKind,
+    status: Option<String>,
+    tariff: Option<WireTariff>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WireTariff {
+    Name(String),
+    Other(serde::de::IgnoredAny),
+}
+
+impl WireBillMeter {
+    fn sce_plan(&self) -> Option<ElectricityTariff> {
+        let WireTariff::Name(name) = self.tariff.as_ref()? else {
+            return None;
+        };
+        match name.trim().strip_suffix(" (SCE)").unwrap_or(name.trim()) {
+            "TOU-D-PRIME" => Some(ElectricityTariff::Prime),
+            "TOU-D-4-9PM" => Some(ElectricityTariff::FourToNine),
+            "TOU-D-5-8PM" => Some(ElectricityTariff::FiveToEight),
+            _ => None,
+        }
+    }
+}
+
+impl WireBill {
+    fn electricity(
+        &self,
+        customer: &Customer,
+        binding: &AccountBinding,
+    ) -> Option<BilledElectricity> {
+        if customer.utility.as_deref() != Some(SOUTHERN_CALIFORNIA_EDISON)
+            || binding.currency != "USD"
+            || self.status != BillStatus::Unlocked
+        {
+            return None;
+        }
+        // Bayou reports Wh for the entire electric portion. Two physical meters
+        // may represent one verified exchange, but never apportion an aggregate
+        // across unrelated services or guess the plan across a tariff change.
+        let mut meters = self
+            .meters
+            .iter()
+            .filter(|m| matches!(m.kind, MeterKind::Electric));
+        let first = meters.next()?;
+        let service = binding.services.iter().find(|s| {
+            s.kind == ServiceKind::Electricity
+                && (s.provider_service == first.id
+                    || s.replacement.as_ref().is_some_and(|r| r.meter == first.id))
+        })?;
+        let mut tariff = first.sce_plan();
+        let mut seen = std::collections::HashSet::new();
+        for meter in std::iter::once(first).chain(meters) {
+            if !seen.insert(&meter.id)
+                || meter.status.as_deref() != Some("unlocked")
+                || (meter.id != service.provider_service
+                    && !service
+                        .replacement
+                        .as_ref()
+                        .is_some_and(|r| r.meter == meter.id))
+            {
+                return None;
+            }
+            if tariff != meter.sce_plan() {
+                tariff = None;
+            }
+        }
+        Some(BilledElectricity {
+            service_id: service.id.clone(),
+            utility: ElectricityUtility::SouthernCaliforniaEdison,
+            consumption_wh: self.electricity_consumption.filter(|v| *v >= 0)?,
+            charges: self
+                .electricity_amount
+                .map(|amount| money(amount, &binding.currency)),
+            tariff,
+        })
+    }
 }
 
 #[derive(Deserialize, PartialEq, Eq)]

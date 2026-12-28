@@ -1348,6 +1348,71 @@ async fn oversized_provider_response_is_rejected_before_deserialization() {
 }
 
 #[tokio::test]
+async fn electricity_bill_links_only_unlocked_single_service_consumption() {
+    let fixture = Fixture::new(|req| match req.url.path() {
+        "/api/v2/customers/71001" => {
+            let mut data = serde_json::to_value(customer()).unwrap();
+            data["utility"] = SCE.into();
+            data["account_numbers"][1]["meters"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"id":"other-meter","type":"electric"}));
+            Reply::ok(data.to_string())
+        }
+        "/api/v2/customers/71001/bills" => {
+            let mut data = serde_json::to_value(bill()).unwrap();
+            data["electricity_consumption"] = 345_000.into();
+            data["electricity_amount"] = 9400.into();
+            data["meters"][0]["tariff"] = "TOU-D-PRIME (SCE)".into();
+            data["meters"][0]["status"] = "unlocked".into();
+            let mut mixed = data.clone();
+            mixed["id"] = 83002.into();
+            mixed["meters"].as_array_mut().unwrap().push(
+                serde_json::json!({"id":"other-meter","type":"electric","status":"unlocked"}),
+            );
+            let mut locked = data.clone();
+            locked["id"] = 83003.into();
+            locked["status"] = "locked".into();
+            let mut incomplete = data.clone();
+            incomplete["id"] = 83004.into();
+            incomplete["electricity_consumption"] = serde_json::Value::Null;
+            let mut zero = data.clone();
+            zero["id"] = 83005.into();
+            zero["electricity_consumption"] = 0.into();
+            zero["meters"][0]["tariff"] = "not a supported rate".into();
+            Reply::ok(serde_json::json!([data, mixed, locked, incomplete, zero]).to_string())
+        }
+        _ => default_reply(req),
+    })
+    .await;
+    let pages = sync_all(&fixture.adapter(), request("2026-10-01", "2026-10-01")).await;
+    let bills = pages
+        .iter()
+        .flat_map(|page| &page.observations)
+        .filter_map(|o| match o {
+            Observation::Bill(b) => Some(serde_json::to_value(b).unwrap()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(bills.len(), 5);
+    assert_eq!(
+        bills[0]["electricity"],
+        serde_json::json!({
+            "service_id":"demo-electric", "consumption_wh":345000,
+            "charges":{"currency":"USD","minor_units":9400},
+            "utility":"southern_california_edison","tariff":"TOU-D-PRIME"
+        })
+    );
+    assert_eq!(bills[0]["total"]["minor_units"], 12050);
+    for bill in &bills[1..4] {
+        assert!(bill.get("electricity").is_none());
+    }
+    assert_eq!(bills[4]["electricity"]["consumption_wh"], 0);
+    assert!(bills[4]["electricity"]["tariff"].is_null());
+    fixture.assert_read_only_auth();
+}
+
+#[tokio::test]
 async fn meter_exchange_preserves_service_and_reads_both_sides_once() {
     let fixture = Fixture::new(|req| {
         let pairs = req.url.query_pairs().collect::<std::collections::HashMap<_, _>>();
