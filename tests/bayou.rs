@@ -172,6 +172,7 @@ fn binding() -> AccountBinding {
         customer_id: CUSTOMER_ID.to_owned(),
         provider_account: ACCOUNT_ID.to_owned(),
         services: vec![ServiceBinding {
+            replacement: None,
             id: "demo-electric".to_owned(),
             provider_service: METER_ID.to_owned(),
             kind: ServiceKind::Electricity,
@@ -1344,4 +1345,116 @@ async fn oversized_provider_response_is_rejected_before_deserialization() {
         Err(UtilityError::InvalidResponse)
     ));
     assert_eq!(fixture.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn meter_exchange_preserves_service_and_reads_both_sides_once() {
+    let fixture = Fixture::new(|req| {
+        let pairs = req.url.query_pairs().collect::<std::collections::HashMap<_, _>>();
+        match req.url.path() {
+            "/api/v2/customers/71001" => {
+                let mut data = serde_json::to_value(customer()).unwrap();
+                data["utility"] = SCE.into();
+                data["first_interval_discovered"] = "2026-10-01T00:00:00Z".into();
+                data["last_interval_discovered"] = "2026-10-02T00:00:00Z".into();
+                data["account_numbers"][1]["meters"] = serde_json::json!([
+                    {"id": SCE_REGISTERED_METER, "type":"electric", "additional_attributes":{"service_id":"service-a","pod_id":"point-a"}},
+                    {"id":"30303-40404", "type":"electric", "additional_attributes":{"service_id":"service-a","pod_id":"point-a"}}
+                ]);
+                Reply::ok(data.to_string())
+            }
+            "/api/v2/customers/71001/bills" => Reply::ok("[]"),
+            "/api/v2/customers/71001/intervals" => {
+                let meter = pairs["meter_id"].as_ref();
+                let intervals = match meter {
+                    SCE_INTERVAL_METER => vec![daily("2026-10-01T00:00:00Z","2026-10-02T00:00:00Z",1000)],
+                    "3030340404" => vec![daily("2026-10-02T00:00:00Z","2026-10-03T00:00:00Z",2000)],
+                    _ => return Reply::status(404),
+                };
+                Reply::ok(meter_interval_body(if meter == SCE_INTERVAL_METER { SCE_INTERVAL_METER } else { "3030340404" }, intervals))
+            }
+            _ => Reply::status(404),
+        }
+    }).await;
+    let adapter = fixture.adapter();
+    let mut service = serde_json::to_value(&binding().services[0]).unwrap();
+    service["provider_service"] = SCE_REGISTERED_METER.into();
+    service["replacement"] = serde_json::json!({"meter":"30303-40404","from":"2026-10-02"});
+    let mut initial = request("2026-10-01", "2026-10-02");
+    initial.binding.services[0] = serde_json::from_value(service).unwrap();
+    adapter.verify_exchange(&initial.binding).await.unwrap();
+    let mut incorrect = initial.binding.clone();
+    incorrect.services[0].replacement.as_mut().unwrap().from = day("2026-10-03");
+    assert!(adapter.verify_exchange(&incorrect).await.is_err());
+    let mut history = HistoryRequest {
+        binding: initial.binding.clone(),
+        continuation: None,
+        observed_at: initial.observed_at,
+    };
+    let mut readings = Vec::new();
+    loop {
+        let page = adapter.sync_history(history.clone()).await.unwrap();
+        readings.extend(page.observations.into_iter().filter_map(|o| match o {
+            Observation::Usage(row) => Some(row),
+            _ => None,
+        }));
+        history.continuation = page.continuation;
+        if history.continuation.is_none() {
+            assert!(
+                page.coverage.iter().any(
+                    |c| c.capability == Capability::Usage && c.state == CoverageState::Complete
+                )
+            );
+            break;
+        }
+    }
+    assert_eq!(readings.len(), 2);
+    assert_eq!(readings[0].quantity, Decimal::from(1000));
+    assert_eq!(readings[1].quantity, Decimal::from(2000));
+    assert_eq!(readings[0].end, readings[1].start);
+    assert!(readings.iter().all(|r| r.service_id == "demo-electric"));
+    initial.from = initial.to;
+    let repeated = sync_all(&adapter, initial).await;
+    assert_eq!(
+        repeated
+            .iter()
+            .flat_map(|p| &p.observations)
+            .filter_map(|o| match o {
+                Observation::Usage(row) => Some(&row.id),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        vec![&readings[1].id]
+    );
+    fixture.assert_read_only_auth();
+}
+
+#[tokio::test]
+async fn exchange_rejects_foreign_or_unverified_delivery_points() {
+    for (pod, service) in [
+        ("other", "service-a"),
+        ("point-a", "other"),
+        ("", "service-a"),
+    ] {
+        let fixture = Fixture::new(move |req| {
+            assert_eq!(req.url.path(),"/api/v2/customers/71001");
+            let mut data = serde_json::to_value(customer()).unwrap();
+            data["utility"] = SCE.into();
+            data["account_numbers"][1]["meters"] = serde_json::json!([
+                {"id": SCE_REGISTERED_METER, "type":"electric", "additional_attributes":{"service_id":"service-a","pod_id":"point-a"}},
+                {"id":"30303-40404", "type":"electric", "additional_attributes":{"service_id":service,"pod_id":pod}}
+            ]);
+            Reply::ok(data.to_string())
+        }).await;
+        let mut initial = request("2026-10-01", "2026-10-02");
+        initial.binding.services[0].provider_service = SCE_REGISTERED_METER.into();
+        initial.binding.services[0].replacement = Some(ha_utilities::config::MeterReplacement {
+            meter: "30303-40404".into(),
+            from: day("2026-10-02"),
+        });
+        assert!(matches!(
+            fixture.adapter().sync(initial).await,
+            Err(UtilityError::BindingMismatch)
+        ));
+    }
 }

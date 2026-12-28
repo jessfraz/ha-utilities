@@ -64,6 +64,20 @@ ha-utilities connections bind CONNECTION_ID --account PROVIDER_ACCOUNT --meter P
 open it locally and keep it out of logs. Setup does not select accounts or
 meters automatically. Use `--meter` more than once for multiple meters.
 
+For a confirmed SCE meter exchange on a single electric service, select the
+original meter first and its successor second. Use the first UTC date of the
+new readings, not the bill date. Both meters must share the same provider
+service and delivery point, and their readings must meet at UTC midnight.
+
+```sh
+ha-utilities connections bind CONNECTION_ID --account PROVIDER_ACCOUNT \
+  --meter OLD_METER --meter NEW_METER --replacement-from YYYY-MM-DD
+```
+
+This preserves the original service ID, starts one full history sync and uses
+the successor for later readings. It does not combine concurrent meters.
+Omit `--replacement-from` for ordinary independent meter selection.
+
 If `start` cannot confirm its result, its error includes `request_id`. Retry
 with the same `--request-id`, or use `connections list` to find saved setup.
 `connections resume CONNECTION_ID` checks an interrupted request before
@@ -95,7 +109,9 @@ Keep the repair open while completing verification. It verifies the provider
 status, then reads all available history for that connection's bound accounts
 to catch up beyond the normal seven-day sync window. Closing the dialog leaves
 the repair available; accepted history jobs continue in the app. Credentials
-and temporary sign-in links are never saved in the repair.
+and temporary sign-in links are never saved in the repair. Verified sign-in
+and meter availability are separate: a successful backfill with no recent
+readings raises a data warning, not a request for another sign-in.
 
 ```sh
 ha-utilities sync list

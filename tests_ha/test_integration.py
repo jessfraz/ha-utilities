@@ -699,6 +699,29 @@ async def test_hosted_connections_require_admin_even_for_the_authorization_link(
     assert backend.requests == []
     assert (await admin.post(f"{PREFIX}/connections", json=body)).status == 202
     assert json.loads(backend.requests[-1].body) == body
+    bind = f"connections/{identity}/bind"
+    backend.responses[f"/v1/{bind}"] = (200, b"{}", {})
+    selection = {
+        "account": "fictional",
+        "meters": ["old", "new"],
+        "replacement_from": "2026-03-01",
+    }
+    pair = {"accounts": [selection]}
+    backend.requests.clear()
+    assert (await user.post(f"{PREFIX}/{bind}", json=pair)).status == 403
+    for invalid in (
+        {"meters": ["old"]},
+        {"replacement_from": "invalid"},
+        {"extra": True},
+    ):
+        assert (
+            await admin.post(
+                f"{PREFIX}/{bind}", json={"accounts": [{**selection, **invalid}]}
+            )
+        ).status == 400
+    assert not backend.requests
+    assert (await admin.post(f"{PREFIX}/{bind}", json=pair)).status == 200
+    assert json.loads(backend.requests[-1].body) == pair
     for extra in [
         {"name": "Removed freeform account label"},
         {"password": "fictional-never-forward"},

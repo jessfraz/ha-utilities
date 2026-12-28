@@ -99,11 +99,16 @@ def connection_input(path: str, value: object) -> None:
             selection = record(value)
             meters = selection.get("meters")
             if (
-                set(selection) != {"account", "meters"}
+                set(selection) - {"account", "meters", "replacement_from"}
+                or "account" not in selection
                 or not isinstance(meters, list)
                 or not 1 <= len(meters) <= 64
             ):
                 raise ValueError("Invalid meter selection")
+            if "replacement_from" in selection:
+                start = text(selection["replacement_from"], max_length=10)
+                if len(meters) != 2 or date.fromisoformat(start).isoformat() != start:
+                    raise ValueError("Invalid replacement date or meter pair")
             text(selection["account"], max_length=300)
             for meter in meters:
                 text(meter, max_length=300)

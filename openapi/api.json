@@ -709,6 +709,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "replacement_from": {
+            "description": "For an exchange only: old meter first, new meter second. UTC start date.",
+            "format": "date",
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -2632,7 +2638,7 @@
   "info": {
     "description": "Local utility observations and explicit coverage. Bearer owner credential or authenticated HA bridge. Sync reads providers only; no payments or service changes.",
     "title": "Utilities API",
-    "version": "0.1.35"
+    "version": "0.1.36"
   },
   "openapi": "3.0.3",
   "paths": {

@@ -47,7 +47,18 @@ pub struct AccountBinding {
 pub struct ServiceBinding {
     pub id: String,
     pub provider_service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<MeterReplacement>,
     pub kind: ServiceKind,
+}
+
+/// A successor physical meter shares the local service's observation identity.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeterReplacement {
+    pub meter: String,
+    /// First UTC interval start date on the new meter.
+    pub from: chrono::NaiveDate,
 }
 
 #[derive(Clone, Deserialize)]
@@ -250,6 +261,15 @@ impl Config {
                         && provider_services.insert(&service.provider_service),
                     "service binding must be explicit and unique"
                 );
+                if let Some(replacement) = &service.replacement {
+                    anyhow::ensure!(
+                        account.provider == ProviderId::Bayou
+                            && service.kind == ServiceKind::Electricity
+                            && !replacement.meter.trim().is_empty()
+                            && provider_services.insert(&replacement.meter),
+                        "invalid or duplicate replacement meter"
+                    );
+                }
             }
         }
         Ok(())
