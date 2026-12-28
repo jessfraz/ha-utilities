@@ -77,7 +77,18 @@ pub(crate) fn binding_hash(binding: &AccountBinding) -> Result<String, StoreErro
             .map(|service| (&service.id, &service.provider_service, service.kind))
             .collect::<Vec<_>>(),
     );
-    Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(serde_json::to_vec(&identity)?)))
+    // Existing binding hashes must stay byte-for-byte stable.
+    let replacements = binding
+        .services
+        .iter()
+        .filter_map(|s| s.replacement.as_ref().map(|next| (&s.id, next)))
+        .collect::<Vec<_>>();
+    let encoded = if replacements.is_empty() {
+        serde_json::to_vec(&identity)?
+    } else {
+        serde_json::to_vec(&(identity, replacements))?
+    };
+    Ok(URL_SAFE_NO_PAD.encode(Sha256::digest(encoded)))
 }
 
 impl Store {
@@ -299,11 +310,35 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let mut jobs = Vec::new();
         for binding in bindings {
-            let new = !candidate
-                .accounts
-                .iter()
-                .any(|account| account.id == binding.id);
-            if new {
+            let existing = candidate.accounts.iter_mut().find(|a| a.id == binding.id);
+            let new = existing.is_none();
+            if let Some(prior) = existing {
+                if let [service] = binding.services.as_slice()
+                    && service.replacement.is_some()
+                    && binding_hash(prior)? != binding_hash(binding)?
+                {
+                    // Permit only an explicit extension of the exact original
+                    // hosted service. Never change the primary or reassign data.
+                    let mut original = binding.clone();
+                    original.services[0].replacement = None;
+                    if sqlx::query(queries::EXTEND_METER)
+                        .bind(binding_hash(binding)?)
+                        .bind(&binding.id)
+                        .bind(&config.deployment)
+                        .bind(&record.connection.id)
+                        .bind(binding_hash(&original)?)
+                        .execute(&mut *tx)
+                        .await?
+                        .rows_affected()
+                        != 1
+                    {
+                        return Err(StoreError::BindingChanged);
+                    }
+                    // A concurrent sync rolls the whole exchange back.
+                    jobs.push(Self::start_job_on(&mut *tx, &binding.id, None, true).await?);
+                    *prior = binding.clone();
+                }
+            } else {
                 candidate.accounts.push(binding.clone());
             }
             Self::register_binding(&mut tx, binding, Some(&record.connection.id)).await?;
@@ -350,6 +385,7 @@ pub(crate) mod queries {
     pub const BINDINGS: &str = "SELECT binding FROM accounts WHERE deployment=? AND binding IS NOT NULL ORDER BY id LIMIT 101";
     pub const BINDING: &str =
         "SELECT binding FROM accounts WHERE deployment=? AND id=? AND binding IS NOT NULL";
+    pub const EXTEND_METER: &str = "UPDATE accounts SET binding_hash=? WHERE id=? AND deployment=? AND connection_id=? AND binding_hash=? AND import_only=0";
     pub const SAVE_BINDING: &str = "UPDATE accounts SET deployment=?, binding=?, connection_id=COALESCE(connection_id,?) WHERE id=?";
     pub const GET: &str = "SELECT id,request_id,external_id,utility_id,utility_name,currency,progress,revision,provider_settings_accepted_at,created_at,updated_at,checked_at FROM utility_connections WHERE deployment=? AND id=?";
     pub const BY_REQUEST: &str = "SELECT id,request_id,external_id,utility_id,utility_name,currency,progress,revision,provider_settings_accepted_at,created_at,updated_at,checked_at FROM utility_connections WHERE deployment=? AND request_id=?";
@@ -556,6 +592,74 @@ mod tests {
         store.pool().close().await;
     }
 
+    #[tokio::test]
+    async fn exchange_extends_only_the_original_binding_and_backfills_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("exchange.sqlite3"))
+            .await
+            .unwrap();
+        let mut config: Config = toml::from_str(include_str!("../../config/example.toml")).unwrap();
+        let mut original = config.accounts.remove(1);
+        config.accounts.clear();
+        original.services.truncate(1);
+        let (record, _) = store
+            .create_connection(&config.deployment, &input(), "Speculoos Power")
+            .await
+            .unwrap();
+        let id = &record.connection.id;
+        let (_, jobs) = store
+            .bind_connection(&config, &record, std::slice::from_ref(&original), &[])
+            .await
+            .unwrap();
+        let mut extended = original.clone();
+        extended.services[0].replacement = Some(crate::config::MeterReplacement {
+            meter: "second".into(),
+            from: "2026-03-01".parse().unwrap(),
+        });
+        let record = store.connection(&config.deployment, id).await.unwrap();
+        let pair = std::slice::from_ref(&extended);
+        assert!(matches!(
+            store.bind_connection(&config, &record, pair, &[]).await,
+            Err(StoreError::Busy)
+        ));
+        store
+            .finish_job(&jobs[0].id, SyncState::Complete, 0, None)
+            .await
+            .unwrap();
+        let (_, jobs) = store
+            .bind_connection(&config, &record, pair, &[])
+            .await
+            .unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].account_id, original.id);
+        let stored = store
+            .binding(&config.deployment, &original.id)
+            .await
+            .unwrap();
+        assert_eq!(stored.services[0].id, original.services[0].id);
+        assert_eq!(
+            stored.services[0].replacement.as_ref().unwrap().meter,
+            "second"
+        );
+        let record = store.connection(&config.deployment, id).await.unwrap();
+        let (_, jobs) = store
+            .bind_connection(&config, &record, pair, &[])
+            .await
+            .unwrap();
+        assert!(jobs.is_empty());
+        let record = store.connection(&config.deployment, id).await.unwrap();
+        let mut changed = extended.clone();
+        changed.services[0].replacement.as_mut().unwrap().meter = "third".into();
+        for different in [original, changed] {
+            assert!(matches!(
+                store
+                    .bind_connection(&config, &record, &[different], &[])
+                    .await,
+                Err(StoreError::BindingChanged)
+            ));
+        }
+    }
+
     async fn explain(
         store: &Store,
         name: &str,
@@ -610,6 +714,15 @@ mod tests {
         }
         let record = store.queued_connection("fixture-0").await.unwrap().unwrap();
         for (name, query) in [
+            (
+                "guarded meter exchange",
+                sqlx::query(queries::EXTEND_METER)
+                    .bind("extended")
+                    .bind("fixture-0-demo-wm")
+                    .bind("fixture-0")
+                    .bind(&record.connection.id)
+                    .bind("original"),
+            ),
             (
                 "scoped bindings",
                 sqlx::query(queries::BINDINGS).bind("fixture-0"),

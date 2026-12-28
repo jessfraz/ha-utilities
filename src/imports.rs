@@ -556,6 +556,7 @@ impl ImportRequest {
             .services
             .iter()
             .map(|service| ServiceBinding {
+                replacement: None,
                 id: service.id.clone(),
                 provider_service: service.id.clone(),
                 kind: service.kind,

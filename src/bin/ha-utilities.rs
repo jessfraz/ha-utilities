@@ -158,6 +158,9 @@ enum Connections {
         account: String,
         #[arg(long = "meter", required = true)]
         meters: Vec<String>,
+        /// Pair exactly two successive meters (old first) from this UTC date.
+        #[arg(long)]
+        replacement_from: Option<NaiveDate>,
     },
 }
 #[derive(Subcommand)]
@@ -539,12 +542,17 @@ async fn run(cli: Cli) -> Result<(), ClientError> {
                     id,
                     account,
                     meters,
+                    replacement_from,
                 } => print(
                     &client
                         .connection_bind(
                             &id,
                             &BindConnection {
-                                accounts: vec![ConnectionSelection { account, meters }],
+                                accounts: vec![ConnectionSelection {
+                                    account,
+                                    meters,
+                                    replacement_from,
+                                }],
                             },
                         )
                         .await?,

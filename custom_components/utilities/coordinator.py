@@ -46,7 +46,10 @@ REPAIRS = (
     "stale_data",
     "energy_statistics",
 )
-type RepairIdentities = tuple[dict[str, AccountIdentity], dict[str, str]]
+PROVIDER_ISSUES = {"provider_reauthentication", "provider_usage_delayed"}
+type RepairIdentities = tuple[
+    dict[str, AccountIdentity], dict[str, str], dict[str, set[str]]
+]
 
 
 class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
@@ -98,7 +101,7 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
             if (
                 domain == DOMAIN
                 and issue.config_entry_id == self.entry.entry_id
-                and issue.translation_key == "provider_reauthentication"
+                and issue.translation_key in PROVIDER_ISSUES
             ):
                 ir.async_delete_issue(self.hass, domain, identity)
 
@@ -109,7 +112,7 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
         existing = any(
             domain == DOMAIN
             and issue.config_entry_id == self.entry.entry_id
-            and issue.translation_key == "provider_reauthentication"
+            and issue.translation_key in PROVIDER_ISSUES
             for (domain, _), issue in ir.async_get(self.hass).issues.items()
         )
         if not existing and not any(row.reason in AUTH_REASONS for row in coverage):
@@ -124,7 +127,7 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
 
     async def _async_refresh_auth_repairs(self) -> None:
         try:
-            accounts, connections = await self._repair_identities()
+            accounts, connections, verified = await self._repair_identities()
             owned: dict[str, set[str]] = {}
             for account in accounts.values():
                 if (
@@ -159,7 +162,9 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
             )
         for connection, account_ids in owned.items():
             issue_id = f"{self.entry.entry_id}_provider_auth_{connection}"
+            delayed_id = f"{self.entry.entry_id}_provider_usage_{connection}"
             if account_ids & auth:
+                ir.async_delete_issue(self.hass, DOMAIN, delayed_id)
                 ir.async_create_issue(
                     self.hass,
                     DOMAIN,
@@ -172,44 +177,69 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
                     translation_placeholders={"utility": connections[connection]},
                     data={"connection_id": connection},
                 )
+                continue
+            registry = ir.async_get(self.hass)
+            if verified.get(connection) != account_ids or not any(
+                registry.async_get_issue(DOMAIN, key) for key in (issue_id, delayed_id)
+            ):
+                continue
+            if not self.services_verified(account_ids, coverage):
+                continue
+            try:
+                recent = await self._async_recent_usage(account_ids, coverage)
+            except (
+                ClientError,
+                TimeoutError,
+                ResponseTooLarge,
+                ValueError,
+                UpdateFailed,
+                ConfigEntryAuthFailed,
+            ):
+                _LOGGER.debug("Cannot verify utility history after sign-in")
+                recent = False
+            if not self.active or coverage is not self._auth_coverage:
+                return
+            if recent:
+                ir.async_delete_issue(self.hass, DOMAIN, delayed_id)
             else:
-                try:
-                    recovered = await self.async_auth_recovery_complete(
-                        account_ids, coverage
-                    )
-                except (
-                    ClientError,
-                    TimeoutError,
-                    ResponseTooLarge,
-                    ValueError,
-                    UpdateFailed,
-                    ConfigEntryAuthFailed,
-                ):
-                    _LOGGER.debug("Cannot verify utility history after sign-in")
-                    continue
-                if recovered and self.active:
-                    ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    delayed_id,
+                    config_entry_id=self.entry.entry_id,
+                    is_fixable=False,
+                    is_persistent=True,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key="provider_usage_delayed",
+                    translation_placeholders={"utility": connections[connection]},
+                )
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
-    async def async_auth_recovery_complete(
+    @staticmethod
+    def services_verified(
+        account_ids: set[str], coverage: tuple[Coverage, ...]
+    ) -> bool:
+        """Require fresh service discovery without an authentication error."""
+        now = dt_util.utcnow()
+        return not any(
+            row.account_id in account_ids and row.reason in AUTH_REASONS
+            for row in coverage
+        ) and account_ids <= {
+            row.account_id
+            for row in coverage
+            if row.capability == "services"
+            and row.state == "complete"
+            and -300 <= (now - row.checked_at).total_seconds() < 24 * 3600
+        }
+
+    async def _async_recent_usage(
         self, account_ids: set[str], coverage: tuple[Coverage, ...]
     ) -> bool:
-        """Sign-in is repaired once actual usage overlaps the next daily sync.
-
-        Coverage bounds describe requested days, including partial empty days.
-        A real reading within six days leaves a day's overlap with the normal
-        seven-day lookback; historical gaps do not require complete coverage.
-        """
+        """An actual recent reading overlaps the next seven-day sync window."""
         now = dt_util.utcnow()
         cutoff = (now - timedelta(days=6)).date()
         for account in account_ids:
             owned = [row for row in coverage if row.account_id == account]
-            if any(row.reason in AUTH_REASONS for row in owned) or not any(
-                row.capability == "services"
-                and row.state == "complete"
-                and -300 <= (now - row.checked_at).total_seconds() < 24 * 3600
-                for row in owned
-            ):
-                return False
             usage = [row for row in owned if row.capability == "usage"]
             if len(usage) != 1 or not (
                 -300 <= (now - usage[0].checked_at).total_seconds() < 24 * 3600
@@ -413,7 +443,7 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
         """Company comes from the canonical connection or the closed provider."""
         if not stale:
             return {}
-        accounts, connections = await self._repair_identities()
+        accounts, connections, _ = await self._repair_identities()
         if any(account.account_id not in accounts for account in stale):
             raise ValueError("Missing automatic account identity")
         return {
@@ -440,6 +470,7 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
                 raise ValueError("Repeated account identity")
             accounts[account.id] = account
         connections: dict[str, str] = {}
+        verified: dict[str, set[str]] = {}
         if any(account.connection_id is not None for account in accounts.values()):
             for value in await self.identity_rows("/v1/connections"):
                 row = record(value)
@@ -447,7 +478,18 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
                 if identity in connections:
                     raise ValueError("Repeated connection identity")
                 connections[identity] = text(row.get("utility_name"), max_length=500)
-        return accounts, connections
+                linked = row.get("linked_account_ids")
+                if (
+                    row.get("provider") == "bayou"
+                    and row.get("state") == "connected"
+                    and row.get("auth_status") == "authenticated"
+                    and isinstance(linked, list)
+                    and 1 <= len(linked) <= 100
+                ):
+                    ids = {text(value) for value in linked}
+                    if len(ids) == len(linked):
+                        verified[identity] = ids
+        return accounts, connections, verified
 
     async def collections(
         self, start: str, end: str

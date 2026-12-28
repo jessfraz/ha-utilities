@@ -160,6 +160,10 @@
       "title": "Utility Energy statistics are incomplete",
       "description": "Electricity intervals could not be appended safely. Energy import requires fresh, complete coverage, correct Wh or kWh units, and continuous complete hours. Daily totals, missing intervals, and other units are not converted into invented hourly usage."
     },
+    "provider_usage_delayed": {
+      "title": "Check recent readings for {utility}",
+      "description": "Sign-in succeeded, but Utilities could not verify recent meter readings. Missing readings are not zero usage. Check the selected meters and sync status, especially after a meter replacement. Sync all available history once the readings are available."
+    },
     "provider_reauthentication": {
       "title": "Reconnect {utility}",
       "description": "{utility} needs sign-in or multi-factor verification. Select Fix to open its secure sign-in page. Utilities will verify the connection and read the missing history afterward.",
@@ -176,7 +180,6 @@
         "abort": {
           "provider_unavailable": "The existing utility connection could not be verified. The repair remains open; try again when Utilities and its provider are available.",
           "authentication_timeout": "Sign-in has not been verified yet. Reopen this repair to continue.",
-          "provider_preparing": "Sign-in succeeded, but the provider is still preparing usage history. The repair remains open. Reopen it to continue filling the missing history.",
           "sync_failed": "Sign-in or the history sync could not be verified. The repair remains open. Check Utilities and try again."
         }
       }

@@ -237,6 +237,9 @@ pub struct CreateConnection {
 pub struct ConnectionSelection {
     pub account: String,
     pub meters: Vec<String>,
+    /// For an exchange only: old meter first, new meter second. UTC start date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_from: Option<NaiveDate>,
 }
 
 #[derive(JsonSchema, Clone, Debug, Deserialize, Serialize)]

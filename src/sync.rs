@@ -755,6 +755,7 @@ mod tests {
                     customer_id: "71001".to_owned(),
                     provider_account: PROVIDER_ACCOUNT.to_owned(),
                     services: vec![ServiceBinding {
+                        replacement: None,
                         id: "demo-electric".to_owned(),
                         provider_service: METER.to_owned(),
                         kind: ServiceKind::Electricity,

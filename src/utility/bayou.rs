@@ -272,6 +272,67 @@ impl Bayou {
         }))
     }
 
+    /// Check both meters and their transition without changing the binding.
+    pub async fn verify_exchange(&self, binding: &AccountBinding) -> Result<(), UtilityError> {
+        validate_binding(binding)?;
+        let customer = self.customer(binding).await?;
+        if !customer.is_currently_authenticated
+            || customer.auth_status.as_deref() != Some("authenticated")
+        {
+            return Err(UtilityError::Authentication);
+        }
+        let [service] = binding.services.as_slice() else {
+            return Err(UtilityError::BindingMismatch);
+        };
+        let next = service
+            .replacement
+            .as_ref()
+            .ok_or(UtilityError::BindingMismatch)?;
+        let boundary = midnight(next.from)?;
+        let previous = next.from.pred_opt().ok_or(UtilityError::InvalidResponse)?;
+        let request = SyncRequest {
+            binding: binding.clone(),
+            from: previous,
+            to: next.from,
+            continuation: None,
+            observed_at: Utc::now(),
+        };
+        // Read both physical IDs across the same two days before persisting
+        // anything. An inverted pair, a gap or concurrent meters are not an exchange.
+        for (meter, old) in [(&service.provider_service, true), (&next.meter, false)] {
+            let physical = ServiceBinding {
+                provider_service: meter.clone(),
+                replacement: None,
+                ..service.clone()
+            };
+            let page = self
+                .intervals(
+                    &request,
+                    &customer,
+                    &physical,
+                    IntervalWindow {
+                        first_day: previous,
+                        last_day: next.from,
+                        expected_start: midnight(previous)?,
+                        previous_end: None,
+                    },
+                )
+                .await?;
+            let edge = if old {
+                page.observations.last()
+            } else {
+                page.observations.first()
+            };
+            let Some(Observation::Usage(row)) = edge else {
+                return Err(UtilityError::BindingMismatch);
+            };
+            if (old && row.end != boundary) || (!old && row.start != boundary) {
+                return Err(UtilityError::BindingMismatch);
+            }
+        }
+        Ok(())
+    }
+
     async fn customer(&self, binding: &AccountBinding) -> Result<Customer, UtilityError> {
         let customer: Customer = self.get(self.endpoint(&binding.customer_id, None)?).await?;
         if !customer.matches_id(&binding.customer_id) {
@@ -286,6 +347,19 @@ impl Bayou {
             let meter = meters.next().ok_or(UtilityError::BindingMismatch)?;
             if meters.next().is_some() || meter.kind.service_kind() != service.kind {
                 return Err(UtilityError::BindingMismatch);
+            }
+            if let Some(next) = &service.replacement {
+                let mut successors = account.meters.iter().filter(|m| m.id == next.meter);
+                let successor = successors.next().ok_or(UtilityError::BindingMismatch)?;
+                if successors.next().is_some()
+                    || customer.utility.as_deref() != Some(SOUTHERN_CALIFORNIA_EDISON)
+                    || !meter.same_electric_service(successor)
+                {
+                    return Err(UtilityError::BindingMismatch);
+                }
+                // Reject ambiguous wire IDs on either side, even on a one-day sync.
+                customer.interval_meter_id(&service.provider_service, service.kind)?;
+                customer.interval_meter_id(&next.meter, service.kind)?;
             }
         }
         Ok(customer)
@@ -385,7 +459,12 @@ impl Bayou {
         service: &ServiceBinding,
         window: IntervalWindow,
     ) -> Result<IntervalPage, UtilityError> {
-        let meter_id = customer.interval_meter_id(service)?;
+        let physical = service
+            .replacement
+            .as_ref()
+            .filter(|next| window.first_day >= next.from)
+            .map_or(&service.provider_service, |next| &next.meter);
+        let meter_id = customer.interval_meter_id(physical, service.kind)?;
         let start = midnight(window.first_day)?;
         let next = midnight(add_days(window.last_day, 1)?)?;
         // Bayou filters both period start AND end. Overlap accommodates daily
@@ -704,6 +783,14 @@ impl Bayou {
                     } else {
                         day
                     };
+                    // Split history at the exchange. Keep the same service and
+                    // previous_end so a gap or overlap cannot be hidden at the seam.
+                    let last_day = match &service.replacement {
+                        Some(next) if day < next.from && next.from <= last_day => {
+                            next.from.pred_opt().ok_or(UtilityError::InvalidResponse)?
+                        }
+                        _ => last_day,
+                    };
                     let expected_start = cursor
                         .history_bounds
                         .map(|range| range.first)
@@ -816,11 +903,14 @@ fn validate_binding(binding: &AccountBinding) -> Result<(), UtilityError> {
     }
     let mut ids = std::collections::HashSet::new();
     let mut meters = std::collections::HashSet::new();
-    if binding
-        .services
-        .iter()
-        .any(|service| !ids.insert(&service.id) || !meters.insert(&service.provider_service))
-    {
+    if binding.services.iter().any(|service| {
+        !ids.insert(&service.id)
+            || !meters.insert(&service.provider_service)
+            || service
+                .replacement
+                .as_ref()
+                .is_some_and(|next| !meters.insert(&next.meter))
+    }) {
         return Err(UtilityError::BindingMismatch);
     }
     Ok(())
@@ -1136,11 +1226,11 @@ impl Customer {
 
     fn interval_meter_id<'a>(
         &self,
-        service: &'a ServiceBinding,
+        registered: &'a str,
+        kind: ServiceKind,
     ) -> Result<Cow<'a, str>, UtilityError> {
-        let registered = &service.provider_service;
         if self.utility.as_deref() != Some(SOUTHERN_CALIFORNIA_EDISON)
-            || service.kind != ServiceKind::Electricity
+            || kind != ServiceKind::Electricity
         {
             return Ok(Cow::Borrowed(registered));
         }
@@ -1190,6 +1280,34 @@ struct WireMeter {
     id: String,
     #[serde(rename = "type")]
     kind: MeterKind,
+    #[serde(default)]
+    additional_attributes: Option<MeterAttributes>,
+}
+
+// Other providers may use unrelated shapes. Never persist service-point IDs.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum MeterAttributes {
+    Point { pod_id: String, service_id: String },
+    Other(serde::de::IgnoredAny),
+}
+
+impl WireMeter {
+    fn same_electric_service(&self, other: &Self) -> bool {
+        fn point(meter: &WireMeter) -> Option<(&str, &str)> {
+            match &meter.additional_attributes {
+                Some(MeterAttributes::Point { pod_id, service_id })
+                    if remote_text(pod_id)
+                        && remote_text(service_id)
+                        && matches!(meter.kind, MeterKind::Electric) =>
+                {
+                    Some((pod_id, service_id))
+                }
+                _ => None,
+            }
+        }
+        self.id != other.id && point(self).is_some() && point(self) == point(other)
+    }
 }
 
 #[derive(Deserialize)]

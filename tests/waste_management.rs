@@ -84,6 +84,7 @@ fn request() -> SyncRequest {
             provider_account: "900000001".to_owned(),
             currency: "USD".to_owned(),
             services: vec![ServiceBinding {
+                replacement: None,
                 id: "demo-waste".to_owned(),
                 provider_service: "demo-bin".to_owned(),
                 kind: ServiceKind::Waste,

@@ -14,7 +14,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    config::{AccountBinding, Config, ServiceBinding, valid_id},
+    config::{AccountBinding, Config, MeterReplacement, ServiceBinding, valid_id},
     models::{
         BindConnection, ConnectableUtility, Connection, ConnectionAuthStatus,
         ConnectionAuthorization, ConnectionIssue, ConnectionProgress, ConnectionState,
@@ -339,14 +339,28 @@ impl ConnectionHandle {
                     .find(|meter| meter.id == meter_id)
                     .ok_or(ConnectionError::InvalidInput)?;
                 services.push(ServiceBinding {
+                    replacement: None,
                     id: local_id("meter", &[id, &account.id, &meter.id]),
                     provider_service: meter.id.clone(),
                     kind: meter.kind,
                 });
             }
+            if let Some(from) = selection.replacement_from {
+                let [original, successor] = services.as_mut_slice() else {
+                    return Err(ConnectionError::InvalidInput);
+                };
+                if from > chrono::Utc::now().date_naive() {
+                    return Err(ConnectionError::InvalidInput);
+                }
+                original.replacement = Some(MeterReplacement {
+                    meter: successor.provider_service.clone(),
+                    from,
+                });
+                services.truncate(1);
+            }
             // Stable ordering makes an identical selection a true replay.
             services.sort_by(|left, right| left.id.cmp(&right.id));
-            bindings.push(AccountBinding {
+            let binding = AccountBinding {
                 id: local_id("bayou", &[id, &account.id]),
                 deployment: self.engine.config.deployment.clone(),
                 provider: ProviderId::Bayou,
@@ -354,7 +368,11 @@ impl ConnectionHandle {
                 provider_account: account.id.clone(),
                 currency: record.connection.currency.clone(),
                 services,
-            });
+            };
+            if selection.replacement_from.is_some() {
+                self.engine.bayou()?.verify_exchange(&binding).await?;
+            }
+            bindings.push(binding);
         }
         let coverage = bindings
             .iter()

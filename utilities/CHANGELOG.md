@@ -1,3 +1,11 @@
+# 0.1.36
+
+- Join an explicitly selected pair of successive electricity meters into one
+  service history. A full sync fills missing intervals without duplicating
+  previously imported readings or account bills.
+- Close verified sign-in repairs after one backfill. Report missing readings
+  separately instead of repeatedly asking for another sign-in.
+
 # 0.1.35
 
 - Put reported balances and upcoming collections before historical trends, keep
