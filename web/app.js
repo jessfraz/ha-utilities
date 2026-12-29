@@ -105,6 +105,8 @@ refresh.type = 'button';
 refresh.className = 'quiet';
 refresh.setAttribute('aria-label', 'Refresh local utility data');
 const shell = mountAppShell({
+  viewBar: viewSwitch,
+  refresh,
   name: 'Utilities', header: byId('header'), footer: byId('footer'),
   sourceUrl: 'https://github.com/jessfraz/ha-utilities',
   actions: [refresh], status: 'Connecting',

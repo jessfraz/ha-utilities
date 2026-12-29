@@ -1,3 +1,8 @@
+# 0.1.38
+
+- Wrap utility views rather than hiding tabs offscreen. Keep sync information
+  and the first billing panel together on small screens.
+
 # 0.1.37
 
 - Compare Edison bills with meter readings, see which hours cost more and
