@@ -1,3 +1,8 @@
+# 0.1.39
+
+- Put Sync settings beside the warning on short landscape screens. Keep the
+  warning readable and leave room for the first billing heading.
+
 # 0.1.38
 
 - Wrap utility views rather than hiding tabs offscreen. Keep sync information

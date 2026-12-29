@@ -363,3 +363,13 @@ dialog > .connection-body { padding-top: 24px; }
 @media (min-width: 561px) and (max-width: 655px) {
   .kit-view-bar > .view-switch a { padding-inline: 3px; }
 }
+
+@media (min-width: 561px) and (max-height: 500px) {
+  .page-heading > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-3); }
+  .page-heading h1 { margin: 0; }
+  .page-heading, .metrics, .freshness { margin-bottom: var(--space-2); }
+  .freshness { flex-direction: row; align-items: center; padding-block: var(--space-2); }
+  .freshness-accounts { min-width: 0; overflow-wrap: anywhere; }
+  .freshness .text-action { flex-shrink: 0; }
+  .freshness + section { margin-block-start: var(--space-2); }
+}
