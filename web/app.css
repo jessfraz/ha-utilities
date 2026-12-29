@@ -339,19 +339,20 @@ dialog > .connection-body { padding-top: 24px; }
 .ins-hours span { width: 100%; background: var(--ins-meter); border-radius: 3px 3px 0 0; }
 .ins-hours .is-peak span { background: var(--ins-peak); }
 .ins-axis { display: grid; grid-template-columns: repeat(4, 1fr); padding-top: 8px; }
-.ins-map .ins-axis { padding-left: 36px; text-align: center; grid-template-columns: repeat(24, minmax(0, 1fr)); }
+.ins-hour-map { display: grid; gap: 8px; }
+.ins-hour-map h3 { margin: 0; }
+.ins-map { min-width: 0; overflow-x: auto; scroll-padding-inline-start: 36px; scroll-snap-type: x proximity; }
+.ins-map .ins-axis, .ins-matrix { width: calc(34px + 24 * var(--hour-step, 46px)); }
+.ins-map .ins-axis, .ins-mapline { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)); gap: 2px; }
+.ins-map .ins-axis { padding: 0 0 6px; text-align: center; }
 .ins-axis, .ins-mapline > span { font-size: 11px; color: var(--muted); }
-.ins-map { overflow-x: auto; }
-.ins-map .ins-axis { min-width: calc(36px + 24 * 26px); }
-.ins-matrix { display: grid; gap: 2px; min-width: calc(36px + 24 * 26px); }
-.ins-mapline > span { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; height: 100%; background: var(--paper); }
-@media (pointer: coarse) {
-  .ins-matrix, .ins-map .ins-axis { min-width: calc(36px + 24 * 46px); }
-  .ins-matrix .ins-mapline > button { min-height: 44px; }
+.ins-map .ins-axis > :first-child, .ins-mapline > span {
+  position: sticky; left: 0; z-index: 2; display: flex; align-items: center; background: var(--paper);
 }
-.ins-mapline { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)); gap: 2px; align-items: center; }
+.ins-matrix { display: grid; gap: 2px; }
+.ins-mapline:first-child > button { scroll-snap-align: start; }
 .ins-mapline > button {
-  width: 100%; min-width: 0; min-height: 30px; height: 100%; padding: 0; border: 0; border-radius: 3px;
+  width: 100%; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 3px;
   background: color-mix(in srgb, var(--ins-meter) var(--level, 0%), var(--paper));
 }
 .ins-mapline > button:is(:hover,[aria-pressed="true"]) { outline: 2px solid var(--ink); outline-offset: -1px; }

@@ -176,6 +176,103 @@ export function createInsights({ node, api, panel, badge, openBill, accountName,
         : 'No price estimate without a recognized rate plan.'));
   }
 
+  function axis(detailed = false) {
+    const labels = node('div', undefined, 'ins-axis');
+    labels.setAttribute('aria-hidden', 'true');
+    if (detailed) labels.append(node('span'));
+    for (let h = 0; h < 24; h += detailed ? 1 : 6) labels.append(node('span', time(h)));
+    return labels;
+  }
+
+  function hourMap(grid) {
+    const chart = node('div', undefined, 'ins-matrix');
+    const viewport = group('ins-map', axis(true), chart);
+    const selection = node('p', undefined, 'ins-caption');
+    selection.setAttribute('role', 'status');
+    const cells = [];
+    const readings = grid.flat();
+    const highest = Math.max(...readings.filter(value => value != null));
+    let selected = readings.indexOf(highest);
+    const minStep = 44 + 2; // Hit target and column gap.
+    let step = minStep;
+    let columns = 1;
+
+    function pan(direction) {
+      viewport.scrollLeft = (Math.round(viewport.scrollLeft / step) + direction * columns) * step;
+    }
+    const earlier = action('Earlier', () => pan(-1));
+    const later = action('Later', () => pan(1));
+    earlier.setAttribute('aria-label', 'Earlier hours');
+    later.setAttribute('aria-label', 'Later hours');
+    const pager = row(earlier, later);
+    function updatePager() {
+      earlier.disabled = viewport.scrollLeft < 1;
+      later.disabled = viewport.scrollLeft + viewport.clientWidth >= viewport.scrollWidth - 1;
+    }
+    viewport.addEventListener('scroll', updatePager);
+
+    function reveal() {
+      viewport.scrollLeft = (selected % 24 - Math.floor(columns / 2)) * step;
+    }
+    // Fit whole hours next to the fixed weekday. Never scroll the page on load.
+    const sizing = new ResizeObserver(() => {
+      if (!viewport.isConnected) return sizing.disconnect();
+      const space = viewport.clientWidth - 34;
+      if (space <= 0) return;
+      columns = Math.min(24, Math.max(1, Math.floor(space / minStep)));
+      step = space / columns;
+      viewport.style.setProperty('--hour-step', step + 'px');
+      pager.hidden = columns === 24;
+      reveal();
+      updatePager();
+    });
+    sizing.observe(viewport);
+
+    function select(index, focus = false) {
+      const cell = cells[index];
+      cells[selected].tabIndex = -1;
+      cells[selected].setAttribute('aria-pressed', 'false');
+      selected = index;
+      cell.tabIndex = 0;
+      cell.setAttribute('aria-pressed', 'true');
+      selection.textContent = cell.getAttribute('aria-label');
+      if (focus) cell.focus();
+      const start = (index % 24) * step - viewport.scrollLeft;
+      if (start < -1 || start + step > columns * step + 1) reveal();
+    }
+    grid.forEach((values, day) => {
+      const line = node('div', undefined, 'ins-mapline');
+      line.append(node('span', weekdays[day].slice(0, 3)));
+      values.forEach((value, hour) => {
+        const index = day * 24 + hour;
+        const text = `${weekdays[day]}, ${time(hour)}: ${value == null ? 'No readings' : kwh(value)}`;
+        const button = node('button');
+        button.type = 'button';
+        button.tabIndex = -1;
+        button.setAttribute('aria-pressed', 'false');
+        button.setAttribute('aria-label', text);
+        button.title = text;
+        if (value != null) button.style.setProperty('--level', `${8 + 92 * value / Math.max(1, highest)}%`);
+        button.addEventListener('click', () => select(index));
+        button.addEventListener('keydown', event => {
+          const offsets = {
+            ArrowRight: hour < 23 ? 1 : 0, ArrowLeft: hour ? -1 : 0,
+            ArrowUp: day ? -24 : 0, ArrowDown: day < 6 ? 24 : 0,
+            Home: -hour, End: 23 - hour,
+          };
+          if (!Object.hasOwn(offsets, event.key)) return;
+          event.preventDefault();
+          select(index + offsets[event.key], true);
+        });
+        cells.push(button);
+        line.append(button);
+      });
+      chart.append(line);
+    });
+    select(selected);
+    return group('ins-hour-map', row(node('h3', 'By day and hour'), pager), viewport, selection,
+      para('Select an hour or use the arrow keys. Stronger color means higher use. Blank squares have no readings. All times Pacific.'));
+  }
 
   function rhythm(days, plan) {
     const { grid, hourly } = profile(days);
@@ -192,64 +289,10 @@ export function createInsights({ node, api, panel, badge, openBill, accountName,
       col.append(bar);
       hourChart.append(col);
     });
-    const chart = node('div', undefined, 'ins-matrix');
-    const selection = node('p', undefined, 'ins-caption');
-    selection.setAttribute('role', 'status');
-    const upper = Math.max(1, ...grid.flat().filter(v => v != null));
-    const cells = [];
-    const set = (index, focus = false) => {
-      const cell = cells[index];
-      for (const item of cells) {
-        item.tabIndex = item === cell ? 0 : -1;
-        item.setAttribute('aria-pressed', String(item === cell));
-      }
-      selection.textContent = cell.getAttribute('aria-label');
-      if (focus) {
-        cell.focus({ preventScroll: true });
-        const viewport = chart.parentElement;
-        const box = cell.getBoundingClientRect();
-        const bounds = viewport.getBoundingClientRect();
-        if (box.left < bounds.left + 36 || box.right > bounds.right)
-          viewport.scrollLeft += box.left - bounds.left - viewport.clientWidth / 2;
-      }
-    };
-    // Day labels and fixed hourly bins stay aligned on a 320 px display.
-    const axis = (detailed = false) => {
-      const labels = node('div', undefined, 'ins-axis');
-      const hours = detailed ? Array.from({ length: 24 }, (_, hour) => hour) : [0, 6, 12, 18];
-      for (const h of hours) labels.append(node('span', detailed ? String(h).padStart(2, '0') : time(h)));
-      return labels;
-    };
-    grid.forEach((values, d) => {
-      const line = node('div', undefined, 'ins-mapline');
-      line.append(node('span', weekdays[d].slice(0, 3)));
-      values.forEach((value, h) => {
-        const index = d * 24 + h;
-        const text = `${weekdays[d]}, ${time(h)}: ${value == null ? 'No readings' : kwh(value)}`;
-        const button = node('button');
-        button.type = 'button';
-        button.setAttribute('aria-label', text);
-        button.title = text;
-        if (value != null) button.style.setProperty('--level', `${8 + 92 * value / upper}%`);
-        button.addEventListener('click', () => set(index));
-        button.addEventListener('keydown', event => {
-          const offsets = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: -24, ArrowDown: 24 };
-          if (!Object.hasOwn(offsets, event.key)) return;
-          event.preventDefault();
-          set(Math.min(167, Math.max(0, index + offsets[event.key])), true);
-        });
-        cells.push(button);
-        line.append(button);
-      });
-      chart.append(line);
-    });
-    const initial = grid.flat().indexOf(Math.max(...grid.flat().filter(n => n !== null)));
-    set(initial);
     const note = plan ? `Orange marks ${windowText(plan)} on the billed plan.` : 'The billed plan is unknown.';
     const summary = largest ? `${time(busiest)} has the highest average use at ${kwh(largest)}.` : 'The meter reported zero use.';
     const section = container('Daily pattern', para(`${summary} ${note}`), group('ins-box', hourChart, axis()),
-      node('h3', 'By day and hour'), group('ins-map', chart, axis(true)), selection,
-      para('Darker squares use more electricity. Select one or use the arrow keys to inspect it. All times are Pacific. Blank squares have no readings.'));
+      hourMap(grid));
     const baseline = nights(days);
     if (baseline) {
       const { previous, current, high } = baseline;
