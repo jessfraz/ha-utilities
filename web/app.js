@@ -941,13 +941,12 @@ function selectField(title, name, options, value = '', required = false) {
   return { field, select };
 }
 function dateField(title, name, value, prefix = 'utility') {
-  const field = node('div', undefined, 'form-field');
-  const caption = node('label', title);
+  const field = node('label', title, 'form-field');
   const input = node('input');
   input.id = `${prefix}-${name}`;
-  caption.htmlFor = input.id;
+  field.htmlFor = input.id;
   input.type = 'date'; input.name = name; input.value = value; input.required = true;
-  field.append(caption, input);
+  field.append(input);
   return { field, input };
 }
 function setDateValidity(from, to) {

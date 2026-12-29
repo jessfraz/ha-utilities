@@ -229,7 +229,9 @@ dialog > .connection-body { padding-top: 24px; }
   .two-column { gap: 16px; }
   .page-heading { flex-wrap: wrap; gap: 12px; }
   .freshness { flex-direction: column; gap: 8px; }
-  .toolbar .form-field { max-width: none; }
+  .toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .toolbar .form-field { min-width: 0; max-width: none; }
+  .toolbar .form-field:first-child:nth-last-child(4), .toolbar button { grid-column: 1 / -1; }
   .coverage-table { min-width: 620px; }
   .data-table { min-width: 620px; }
 }

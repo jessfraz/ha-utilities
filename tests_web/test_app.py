@@ -1118,7 +1118,7 @@ async def test_unconfigured_connection_sync_sends_no_requests(
 
 
 @pytest.mark.parametrize(
-    ("width", "theme"), [(320, "dark"), (390, "light"), (1200, "light")]
+    ("width", "theme"), [(320, "dark"), (390, "light"), (669, "dark"), (1200, "light")]
 )
 async def test_mobile_dark_keyboard_and_empty_state_layout(
     web_backend: WebBackend,
@@ -1163,6 +1163,13 @@ async def test_mobile_dark_keyboard_and_empty_state_layout(
                     assert (
                         box is not None and box["width"] >= 44 and box["height"] >= 44
                     )
+                if name == "Trash collections" and width == 669:
+                    start = await page.get_by_label("From", exact=True).bounding_box()
+                    end = await page.get_by_label("To", exact=True).bounding_box()
+                    assert start is not None and end is not None
+                    assert start["y"] == end["y"]
+                    assert start["x"] + start["width"] <= end["x"]
+                    assert end["x"] + end["width"] <= width
                 if name == "Bills":
                     if width <= 390:
                         row = page.locator(".bills-table tbody tr").first
