@@ -10,7 +10,8 @@ const notice = byId('notice');
 const errorNotice = byId('error');
 const signInAgain = byId('sign-in-again');
 const isIngress = document.documentElement.dataset.ingress === 'true';
-byId('paper-bills').hidden = !isIngress;
+// A matching fragment id would make the browser open More over the queue.
+viewSwitch.querySelector('[data-view="paper-bills"]').hidden = !isIngress;
 const retry = byId('retry');
 const detail = byId('bill-detail');
 const views = {

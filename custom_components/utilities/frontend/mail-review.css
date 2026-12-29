@@ -24,7 +24,8 @@ p { color: var(--secondary-text-color); }
 a { color: var(--primary-color); display: inline-flex; align-items: center; min-height: 2.75rem; overflow-wrap: anywhere; }
 button, input, select { min-height: 2.75rem; box-sizing: border-box; font: inherit; color: inherit; background: var(--card-background-color); border: 1px solid var(--divider-color); border-radius: 8px; padding: .4rem .7rem; }
 :host([embedded]) :is(button, input, select) { border-color: var(--control-border); }
-input, select { min-width: 0; max-width: 100%; }
+input, select { min-width: 0; max-width: 100%; font-size: max(1rem, 16px); }
+select { height: max(2.75rem, 44px); }
 button { cursor: pointer; }
 button:disabled { opacity: .6; cursor: progress; }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 3px; }
@@ -41,7 +42,8 @@ p:empty { margin: 0; }
 .queue-entry strong { font-variant-numeric: tabular-nums; }
 .queue-entry p { grid-column: 1 / -1; margin: .25rem 0; font-size: .875rem; }
 form h3 { grid-column: 1 / -1; padding-top: 1rem; border-top: 1px solid var(--divider-color); margin: 0; font-size: 1rem; }
-form input:not([type="checkbox"]), form select { width: 100%; }
+/* Let the grid fit iOS date pickers including their native padding. */
+form input:not([type="checkbox"]), form select { width: auto; justify-self: stretch; }
 form button[type="submit"] { grid-column: 1 / -1; background: var(--primary-color); color: var(--text-primary-color, var(--paper, white)); border-color: transparent; font-weight: 600; }
 .confirm { min-height: 2.75rem; }
 .confirm input { width: 1.25rem; height: 1.25rem; flex: none; accent-color: var(--primary-color); }
