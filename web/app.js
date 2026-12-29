@@ -1,4 +1,5 @@
-import { createAppNavigation, createMetricGroup, createStatusBadge, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, revealCurrentView, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
+import { createAppNavigation, createViewMenu, createMetricGroup, createPdfDocument, createStatusBadge, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, revealCurrentView, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
+import { shift } from './insight-model.js?v=__HA_APP_ASSET_ID__';
 import { createInsights } from './insights.js?v=__HA_APP_ASSET_ID__';
 import { createConnections } from './connections.js?v=__HA_APP_ASSET_ID__';
 
@@ -106,11 +107,12 @@ refresh.className = 'quiet';
 refresh.setAttribute('aria-label', 'Refresh local utility data');
 const shell = mountAppShell({
   viewBar: viewSwitch,
-  refresh,
   name: 'Utilities', header: byId('header'), footer: byId('footer'),
   sourceUrl: 'https://github.com/jessfraz/ha-utilities',
   actions: [refresh], status: 'Connecting',
 });
+const embedded = byId('header').classList.contains('kit-view-bar');
+if (embedded) createViewMenu(viewSwitch, { primary: 3, actions: [refresh] });
 const connectionManager = createConnections({
   api, node, providers: () => providers, onError: showError,
   updated: load,
@@ -606,6 +608,7 @@ async function renderView() {
   }
   revealCurrentView(viewSwitch);
   byId('page-title').textContent = views[view][0];
+  byId('page-title').classList.toggle('kit-visually-hidden', embedded && ['overview', 'usage', 'bills'].includes(view));
   byId('page-description').textContent = views[view][1];
   document.title = `${views[view][0]} · Utilities`;
   if (view === 'paper-bills' ? !paperReady : !ready) return;
@@ -667,7 +670,7 @@ async function renderOverview(signal, current) {
   const hasCollections = accountsFor('collections').length > 0;
   const upcoming = new URLSearchParams({ from: dateOffset(0), to: dateOffset(30), limit: '5' });
   const [balances, collections, bills] = await Promise.all([
-    api('v1/balances?limit=10', { signal }).then(requirePage),
+    allBindings('v1/balances', signal, { limit: '200' }),
     hasCollections ? api(`v1/collections?${upcoming}`, { signal }).then(requirePage) : null,
     summary.bills ? allBindings('v1/bills', signal, { from: dateOffset(-365), to: dateOffset(0) }) : [],
   ]);
@@ -693,60 +696,84 @@ async function renderOverview(signal, current) {
       item.append(node('strong', accountLabel(warning.accountId)), node('p', warning.description));
       freshnessText.append(item);
     }
-    if (warnings.length === 1) {
-      freshness.classList.add('kit-lead');
-      freshnessText.querySelector('strong').classList.add('kit-lead-title');
-    }
     if (!warnings.length) freshnessText.append(node('strong', summary.last_synced_at ? `Most recent sync ${timestamp(summary.last_synced_at)}` : 'Connected to Utilities'));
     const syncLink = node('button', 'Sync settings', 'text-action');
     syncLink.type = 'button';
     syncLink.addEventListener('click', () => navigate('settings'));
     freshness.append(freshnessText, syncLink);
   }
+  if (warnings.length) fragment.append(freshness);
   const columns = node('div', undefined, 'two-column');
   const balancePanel = panel('Reported balances', ['View bills', 'bills']);
-  if (!balances.items.length) balancePanel.append(node('p', 'No balances reported. This does not mean nothing is owed.', 'panel-empty'));
-  else {
+  // The balance feed starts with the oldest observations. Never present its
+  // first page as current or fold different accounts into a single amount.
+  const latest = new Map();
+  for (const balance of balances) {
+    const key = JSON.stringify([balance.account_id, balance.amount.currency]);
+    if (!latest.has(key) || Date.parse(balance.as_of) > Date.parse(latest.get(key).as_of)) latest.set(key, balance);
+  }
+  if (!latest.size) {
+    const bill = bills[0];
+    if (bill) {
+      const heading = balancePanel.querySelector('.section-heading');
+      if (!warnings.length) {
+        heading.querySelector('button').remove();
+        heading.classList.add('kit-visually-hidden');
+      }
+      const statement = node('a', undefined, 'statement');
+      statement.href = navigation.url({ view, id: bill.id });
+      statement.addEventListener('click', (event) => {
+        if (!isPlainNavigationClick(event)) return;
+        event.preventDefault();
+        navigation.go({ view, id: bill.id }, { opener: statement });
+      });
+      const value = bill.new_charges ?? bill.total;
+      statement.append(node('span', `${bill.new_charges ? 'New charges' : 'Statement'} · ${calendarDate(bill.issued_on)}`),
+        node('strong', money(value), 'kit-reading'), node('span', accountName(bill.account_id), 'muted'));
+      const note = node('p', 'Current balance not reported', 'section-note');
+      if (warnings.length) balancePanel.append(note, statement);
+      else balancePanel.append(statement, note);
+    } else balancePanel.append(node('p', 'No balances reported. This does not mean nothing is owed.', 'panel-empty'));
+  } else {
     const list = node('ul', undefined, 'record-list kit-ledger');
-    for (const balance of balances.items) {
+    list.classList.toggle('single-balance', latest.size === 1);
+    for (const balance of latest.values()) {
       const item = node('li', undefined, 'kit-ledger-row');
       const description = node('div');
-      const name = accountName(balance.account_id);
-      description.append(node('strong', name));
-      description.append(node('p', `As of ${timestamp(balance.as_of)}`));
-      item.append(description, node('strong', money(balance.amount), 'amount kit-ledger-value'));
+      description.append(node('strong', accountName(balance.account_id)), node('p', `As of ${timestamp(balance.as_of)}`));
+      item.append(description, node('strong', money(balance.amount), latest.size === 1 ? 'kit-reading' : 'amount kit-ledger-value'));
       list.append(item);
     }
-    balancePanel.append(list);
-    balancePanel.append(node('p', 'A missing account balance is not confirmation that nothing is owed.', 'section-note'));
-    if (balances.next_page) balancePanel.append(node('p', 'More balances are available through the API or CLI.', 'section-note'));
+    balancePanel.append(list, node('p', 'A missing account balance is not confirmation that nothing is owed.', 'section-note'));
   }
   columns.append(balancePanel);
+  if (summary.usage_intervals) columns.append(dailyChart(signal));
+  fragment.append(columns);
   if (collections) {
-  const collectionPanel = panel('Next 30 days', ['All trash collections', 'collections']);
-  if (!collections.items.length) collectionPanel.append(node('p', 'No collections reported for the next 30 days.', 'panel-empty'));
-  else {
-    const list = node('ul', undefined, 'record-list kit-ledger');
-    for (const collection of collections.items) {
-      const item = node('li', undefined, 'kit-ledger-row');
-      const description = node('div');
-      description.append(node('strong', serviceName(collection.service_id)), node('p', calendarDate(collection.scheduled_date)));
-      item.append(description, badge(collection.status));
-      list.append(item);
+    const collectionPanel = panel('Next 30 days', ['All trash collections', 'collections']);
+    if (!collections.items.length) collectionPanel.append(node('p', 'No collections reported for the next 30 days.', 'panel-empty'));
+    else {
+      const list = node('ul', undefined, 'record-list kit-ledger');
+      for (const collection of collections.items) {
+        const item = node('li', undefined, 'kit-ledger-row');
+        const description = node('div');
+        description.append(node('strong', serviceName(collection.service_id)), node('p', calendarDate(collection.scheduled_date)));
+        item.append(description, badge(collection.status));
+        list.append(item);
+      }
+      collectionPanel.append(list);
+      if (collections.next_page) collectionPanel.append(node('p', 'Showing the first 5 collections. Open All trash collections for the full paginated schedule.', 'section-note'));
     }
-    collectionPanel.append(list);
-    if (collections.next_page) collectionPanel.append(node('p', 'Showing the first 5 collections. Open All trash collections for the full paginated schedule.', 'section-note'));
+    fragment.append(collectionPanel);
   }
-  columns.append(collectionPanel);
-  }
-  fragment.append(metrics, freshness);
   const review = insights.summary(bills, signal);
   if (review) fragment.append(review);
-  fragment.append(columns);
   const cost = billingTrend(bills);
   if (cost) fragment.append(cost);
   const reportedUsage = reportedUsageTrend(bills);
   if (reportedUsage) fragment.append(reportedUsage);
+  if (!warnings.length) fragment.append(freshness);
+  fragment.append(metrics);
   content.replaceChildren(fragment);
 }
 
@@ -802,6 +829,148 @@ function addReportedQuantities(total, value) {
   const fraction = digits.slice(-places).replace(/0+$/, '');
   const whole = digits.slice(0, -places);
   return fraction ? `${whole}.${fraction}` : whole;
+}
+
+// The saved interval filters use UTC dates. A gap, overlap or interval
+// spanning midnight makes a daily quantity unknowable, not zero.
+function dailyReadings(items, from, to) {
+  const meters = new Map();
+  for (const item of items) {
+    const key = JSON.stringify([item.account_id, item.service_id, item.unit]);
+    if (!meters.has(key)) meters.set(key, { ...item, readings: [] });
+    meters.get(key).readings.push(item);
+  }
+  for (const meter of meters.values()) {
+    meter.readings.sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+    meter.days = [];
+    for (let day = from; day <= to; day = shift(day, 1)) {
+      const start = Date.parse(day);
+      const end = start + 86400000;
+      const readings = meter.readings.filter(item => Date.parse(item.start) < end && Date.parse(item.end) > start);
+      let boundary = start;
+      let total = '0';
+      for (const item of readings) {
+        if (Date.parse(item.start) !== boundary || Date.parse(item.end) > end) {
+          total = null;
+          break;
+        }
+        boundary = Date.parse(item.end);
+        total = addReportedQuantities(total, item.quantity);
+      }
+      meter.days.push({ day, value: boundary === end ? total : null, present: readings.length > 0 });
+    }
+  }
+  return [...meters.values()].filter(meter => meter.days.some(day => day.present));
+}
+
+function dailyChart(signal, filters) {
+  const section = panel('Daily use', filters ? null : ['View usage', 'usage']);
+  section.classList.add('daily');
+  const body = node('div', 'Reading saved intervals…', 'daily-body muted');
+  section.append(body);
+  const today = new Date().toISOString().slice(0, 10);
+  const to = !filters || (filters.to === today && filters.from !== today) ? shift(today, -1) : filters.to;
+  const from = filters?.from > shift(to, -6) ? filters.from : shift(to, -6);
+  const query = { limit: '200', from: shift(from, -1), to };
+  if (filters?.account) query.account = filters.account;
+  if (filters?.service) query.service = filters.service;
+  // Load independently: the intervals table is paginated and a failure here
+  // must not hide saved bills, balance warnings or individual readings.
+  allBindings('v1/usage', signal, query).then(items => {
+    if (signal.aborted) return;
+    const meters = dailyReadings(items, from, to);
+    if (!meters.length) {
+      body.textContent = `No readings for ${calendarDate(from)} – ${calendarDate(to)} (UTC).`;
+      return;
+    }
+    const name = meter => `${accountName(meter.account_id)} · ${serviceName(meter.service_id)}`;
+    if (meters.length > 1) {
+      const select = node('select');
+      select.setAttribute('aria-label', 'Chart meter');
+      meters.forEach((meter, index) => select.append(new Option(`${name(meter)} · ${meter.service_id} · ${meter.unit}`, String(index))));
+      select.addEventListener('change', () => draw(meters[select.selectedIndex]));
+      section.insertBefore(select, body);
+    }
+    function draw(meter) {
+      const factor = meter.unit === 'Wh' ? 1000 : 1;
+      const unit = ['Wh', 'KWh'].includes(meter.unit) ? 'kWh' : meter.unit;
+      const format = value => (Number(value) / factor).toLocaleString(undefined, { maximumSignificantDigits: 8 });
+      const days = meter.days;
+      const complete = days.filter(entry => entry.value !== null);
+      const range = `${calendarDate(from)} – ${calendarDate(to)} · UTC`;
+      body.replaceChildren();
+      if (meters.length === 1) body.append(node('span', name(meter)));
+      const readout = node('div', undefined, 'daily-selection');
+      readout.setAttribute('role', 'status');
+      readout.setAttribute('aria-atomic', 'true');
+      const reading = node('strong');
+      const subtitle = node('span', range);
+      readout.append(reading, subtitle);
+      body.append(readout);
+      if (complete.length === days.length) {
+        const total = complete.reduce((sum, entry) => addReportedQuantities(sum, entry.value), '0');
+        reading.textContent = `${format(total)} ${unit}`;
+      } else {
+        reading.textContent = `${complete.length} of ${days.length} complete days · ${unit}`;
+      }
+      const summaryText = reading.textContent;
+      reading.classList.toggle('kit-reading', complete.length === days.length);
+      const bars = node('ol', undefined, 'daily-bars');
+      bars.setAttribute('aria-label', 'Daily readings in UTC');
+      const controls = [];
+      function selectDay(index) {
+        const day = days[index];
+        const reset = controls[index].getAttribute('aria-pressed') === 'true';
+        controls.forEach((control, i) => control.setAttribute('aria-pressed', String(i === index && !reset)));
+        reading.textContent = reset ? summaryText : day.value === null ? 'Incomplete day' : `${format(day.value)} ${unit}`;
+        reading.classList.toggle('kit-reading', reset ? complete.length === days.length : day.value !== null);
+        subtitle.textContent = reset ? range : `${calendarDate(day.day)} · UTC`;
+      }
+      const peak = Math.max(0, ...complete.map(entry => Number(entry.value)));
+      for (const { day, value } of days) {
+        const bar = node('li');
+        const date = new Date(day).toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' });
+        const text = value === null ? 'Incomplete' : `${format(value)} ${unit}`;
+        bar.title = `${calendarDate(day)}: ${text}`;
+        const column = node('button');
+        column.type = 'button';
+        column.setAttribute('aria-label', bar.title);
+        column.setAttribute('aria-pressed', 'false');
+        const index = controls.length;
+        controls.push(column);
+        column.addEventListener('click', () => selectDay(index));
+        column.addEventListener('keydown', event => {
+          if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+          const next = index + (event.key === 'ArrowRight' ? 1 : -1);
+          event.preventDefault();
+          if (!controls[next]) return;
+          controls[next].focus({ preventScroll: true });
+          if (controls[next].getAttribute('aria-pressed') !== 'true') selectDay(next);
+        });
+        const fill = node('span');
+        if (value !== null) {
+          fill.style.height = `${100 * Number(value) / (peak || 1)}px`;
+          if (Number(value) === peak) fill.className = 'peak';
+        }
+        const amount = node('span', value === null ? '–' : (Number(value) / factor).toLocaleString(undefined, { maximumSignificantDigits: 3, notation: 'compact' }));
+        column.append(amount, fill, node('span', date));
+        bar.append(column);
+        bars.append(bar);
+      }
+      if (complete.length) body.append(bars);
+      if (complete.length !== days.length) body.append(node('span', 'Missing or overlapping readings. Incomplete days have no total.'));
+      else if (filters && days.length > 1) {
+        const high = complete.find(entry => Number(entry.value) === peak);
+        body.append(node('span', `Highest: ${format(peak)} ${unit} on ${calendarDate(high.day)}`));
+      }
+    }
+    draw(meters[0]);
+  }).catch(error => {
+    if (signal.aborted) return;
+    body.textContent = 'Could not load daily use. Refresh to try again.';
+    if (error instanceof ApiError && error.status === 401) showError(error);
+  });
+  return section;
 }
 
 function reportedUsageTrend(bills) {
@@ -1054,6 +1223,7 @@ async function renderList(type, signal, current, target = content) {
   results.setAttribute('aria-label', `${label(type)} results`);
   results.append(node('p', 'Loading saved records…', 'muted'));
   target.replaceChildren(filter, results);
+  if (type === 'usage' && summary.usage_intervals) results.before(dailyChart(signal, state.filters));
   async function page(append) {
     const query = new URLSearchParams({ limit: '25' });
     for (const [key, value] of Object.entries(state.filters)) if (value) query.set(key, value);
@@ -1102,7 +1272,7 @@ async function renderList(type, signal, current, target = content) {
 }
 
 function recordTable(type, items) {
-  const headers = type === 'bills' ? ['Issued', 'Account', 'Due', { text: 'Total', numeric: true }, 'Source']
+  const headers = type === 'bills' ? ['Issued', 'Account', 'Due', { text: 'Statement', numeric: true }, 'Source']
     : type === 'collections' ? ['Scheduled', 'Service', 'Status', 'ETA / completion', 'Exception']
     : ['Interval start', 'Interval end', 'Service', { text: 'Quantity', numeric: true }, 'Unit'];
   const { wrapper, body } = table(headers, `${label(type)} matching the selected filters`, `data-table responsive-table ${type === 'bills' ? 'bills-table' : type === 'collections' ? 'collections-table' : 'intervals-table'}`);
@@ -1127,7 +1297,10 @@ function recordTable(type, items) {
         const provider = providerName(item.provider);
         source.append(node('span', provider === accountName(item.account_id) ? 'Provider API' : `Synced from ${provider}`));
       }
-      row.append(issued, accountCell(item.account_id), cell(calendarDate(item.due_on), false, 'Due'), cell(money(item.total), true, 'Total'), source);
+      const amount = cell(money(item.total), true, 'Statement');
+      if (item.new_charges && accounts.find(account => account.id === item.account_id)?.source.kind === 'manual_import')
+        amount.append(node('small', 'New charges'));
+      row.append(issued, accountCell(item.account_id), cell(calendarDate(item.due_on), false, 'Due'), amount, source);
     } else if (type === 'collections') {
       const service = cell(serviceName(item.service_id), false, 'Service');
       service.append(node('small', accountName(item.account_id)));
@@ -1135,6 +1308,7 @@ function recordTable(type, items) {
       const execution = cell(item.completed_at ? `Completed ${timestamp(item.completed_at)}` : item.eta ? `ETA ${timestamp(item.eta)}` : 'Not reported', false, 'ETA / completion');
       const exception = cell(item.exception ?? 'None reported', false, 'Exception');
       exception.classList.add('exception-text');
+      if (!item.exception) exception.classList.add('no-exception');
       row.append(cell(calendarDate(item.scheduled_date), false, 'Scheduled'), service, status, execution, exception);
     } else {
       const service = cell(serviceName(item.service_id), false, 'Service');
@@ -1165,13 +1339,14 @@ async function showBill(id, { showDocuments = false } = {}) {
     ]);
     if (controller.signal.aborted || !detail.open) return;
     if (imported) {
-      body.replaceChildren(importedBill(bill, imported));
+      body.replaceChildren(importedBill(bill, imported, controller.signal));
       if (showDocuments) body.querySelector('.billing-originals a')?.focus();
       return;
     }
     const heading = node('p');
     heading.append(accountBadge(bill.account_id));
-    const total = node('p', money(bill.total), 'detail-total');
+    const total = node('p', money(bill.total), 'detail-total kit-reading');
+    heading.append(node('span', 'Statement total', 'muted'));
     const fields = detailFields([
       ['Issued', calendarDate(bill.issued_on)], ['Due', calendarDate(bill.due_on)],
       ['Billing period', bill.period_from && bill.period_to ? `${calendarDate(bill.period_from)} – ${calendarDate(bill.period_to)}` : 'Date unavailable'],
@@ -1219,7 +1394,7 @@ function detailFields(entries) {
   return fields;
 }
 
-function documentLinks(sources) {
+function documentLinks(sources, signal) {
   const list = node('ul', undefined, 'billing-documents');
   for (const source of sources) {
     if (!/^[a-f0-9]{64}$/.test(source.sha256)) continue;
@@ -1228,10 +1403,55 @@ function documentLinks(sources) {
     const link = node('a', `Download ${name.toLowerCase()}`);
     link.href = `v1/documents/${source.sha256}`;
     link.download = '';
-    item.append(link);
+    const preview = node('button', 'Preview', 'text-action');
+    preview.type = 'button';
+    preview.setAttribute('aria-label', `Preview ${name.toLowerCase()}`);
+    preview.setAttribute('aria-expanded', 'false');
+    const output = node('div', undefined, 'document-preview');
+    output.hidden = true;
+    output.setAttribute('role', 'status');
+    preview.addEventListener('click', async () => {
+      output.hidden = !output.hidden;
+      preview.setAttribute('aria-expanded', String(!output.hidden));
+      preview.textContent = output.hidden ? 'Preview' : 'Hide preview';
+      if (output.hidden || output.childElementCount) return;
+      output.textContent = 'Loading original…';
+      preview.disabled = true;
+      try {
+        const response = await fetch(link.href, { credentials: 'same-origin', signal, redirect: 'error', cache: 'no-store' });
+        if (!response.ok) throw new ApiError(response.status);
+        const data = await response.blob();
+        signal.throwIfAborted();
+        // Sources download as binary attachments. Only the server's PDF
+        // filename plus App Kit's signature check can create a PDF viewer.
+        if (response.headers.get('Content-Disposition') === `attachment; filename="source-${source.sha256}.pdf"`) {
+          const pdf = createPdfDocument(signal, () => Promise.resolve(data.slice(0, data.size, 'application/pdf')));
+          const open = node('a', 'Open original PDF in a new tab');
+          open.href = await pdf.url();
+          open.target = '_blank';
+          open.rel = 'noopener noreferrer';
+          output.replaceChildren(open);
+          const frame = pdf.frame(document, name);
+          if (frame) output.append(frame);
+        } else {
+          const limit = 8192;
+          const text = await data.slice(0, limit).text();
+          signal.throwIfAborted();
+          if (!text || text.includes('\0')) throw new Error();
+          output.replaceChildren(node('pre', text));
+          if (data.size > limit) output.append(node('span', 'Download to see the full original.'));
+        }
+      } catch (error) {
+        if (!signal.aborted) output.textContent = error instanceof ApiError ? error.message : 'Preview unavailable. Download the original instead.';
+      } finally {
+        preview.disabled = false;
+      }
+    });
+    item.append(link, preview);
     if (source.pages.length) {
       item.append(node('span', `${source.pages.length === 1 ? 'Page' : 'Pages'} ${source.pages.join(', ')}`));
     }
+    item.append(output);
     list.append(item);
   }
   return list;
@@ -1273,7 +1493,7 @@ function billService(service) {
   return servicePanel.childElementCount > 1 ? servicePanel : null;
 }
 
-function importedBill(bill, { currency, bill: { record }, related }) {
+function importedBill(bill, { currency, bill: { record }, related }, signal) {
   const amount = (minor_units) => minor_units == null ? null : money({ currency, minor_units });
   const selectedServices = record.scope === 'selected_services';
   const sheet = node('article', undefined, 'imported-bill');
@@ -1333,7 +1553,7 @@ function importedBill(bill, { currency, bill: { record }, related }) {
       const description = node('div');
       description.append(node('strong', calendarDate(isPayment ? item.paid_on : item.delivered_on)));
       if (isPayment) description.append(node('p', label(item.status)));
-      description.append(documentLinks(item.sources));
+      description.append(documentLinks(item.sources, signal));
       row.append(description, node('strong', isPayment ? amount(item.amount_minor) : quantity(item.volume), 'amount'));
       list.append(row);
     }
@@ -1341,7 +1561,7 @@ function importedBill(bill, { currency, bill: { record }, related }) {
     sheet.append(section);
   }
 
-  const originals = documentLinks(record.sources);
+  const originals = documentLinks(record.sources, signal);
   if (originals.childElementCount) {
     const section = panel('Original documents');
     section.classList.add('billing-originals');

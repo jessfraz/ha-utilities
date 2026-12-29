@@ -225,3 +225,46 @@ async def test_pacific_meter_hours_and_forecast_stop_on_missing_readings(
         True,
         None,
     ]
+
+
+async def test_daily_chart_separates_meters_and_never_totals_incomplete_days(
+    utility_page: Page, web_backend: WebBackend
+) -> None:
+    page = utility_page
+    today = datetime(2026, 4, 9, tzinfo=UTC)
+    await page.clock.set_fixed_time(today + timedelta(hours=12))
+
+    async def usage(route: Route) -> None:
+        readings = [
+            dict(
+                account_id="demo-energy",
+                service_id=service,
+                start=(today - timedelta(days=i)).isoformat(),
+                end=(today - timedelta(days=i - 1)).isoformat(),
+                quantity=str(0 if i == 1 else 1250),
+                unit="Wh",
+            )
+            for service in ("first", "second")
+            for i in range(1, 8)
+            if not (service == "second" and i == 4)
+        ]
+        readings.append(readings[-1])
+        await route.fulfill(json={"items": readings, "coverage": [], "next_page": None})
+
+    await page.route("**/v1/usage?*", usage)
+    await page.goto(web_backend.origin + "/#usage")
+    await expect(page.get_by_text("7.5 kWh", exact=True)).to_be_visible()
+    zero = page.get_by_role("button", name="Apr 8, 2026: 0 kWh")
+    await zero.click()
+    await expect(page.get_by_text("0 kWh", exact=True)).to_be_visible()
+    await zero.press("ArrowLeft")
+    previous = page.get_by_role("button", name="Apr 7, 2026: 1.25 kWh")
+    await expect(previous).to_be_focused()
+    await expect(previous).to_have_attribute("aria-pressed", "true")
+    await previous.click()
+    await expect(page.get_by_text("7.5 kWh", exact=True)).to_be_visible()
+    await page.get_by_label("Chart meter").select_option("1")
+    await expect(page.get_by_text("5 of 7 complete days · kWh")).to_be_visible()
+    await expect(page.get_by_text("7.5 kWh", exact=True)).to_have_count(0)
+    await page.get_by_role("button", name="Apr 5, 2026: Incomplete").click()
+    await expect(page.get_by_text("Incomplete day", exact=True)).to_be_visible()

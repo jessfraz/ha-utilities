@@ -136,6 +136,19 @@ baseline. An actual zero is valid, a missing interval is not. The latest
 day must be within seven days. Portal imports can arrive days after usage.
 The alert is off until configured.
 
+## Overview and usage
+
+Overview shows the latest reported balance for each account and currency.
+Without a balance, the latest saved statement in the past year can still show
+new charges. Neither a bill nor a missing balance establishes payment.
+
+Daily use shows up to seven days of saved interval data, one service and
+unit at a time. Days follow the interval API's UTC dates. Select a meter to
+compare days. Select a day for its reading, then select it again for the range.
+A missing reading, overlap or interval across midnight prevents a day total,
+and the chart only totals complete ranges. The table retains the individual
+readings, including those from incomplete days.
+
 ## Insights
 
 After upgrading, run a full sync on the existing Edison connection once to
@@ -159,8 +172,9 @@ windows. Results are never silently truncated.
 
 ## Paper bills from Mail
 
-In Home Assistant, open **Paper bills** in Utilities or **Review in Utilities**
-on a completed Mail scan. Utilities retains the original PDF with the scoped
+In Home Assistant, choose **More views** > **Paper bills** in Utilities or
+**Review in Utilities** on a completed Mail scan. Utilities retains the
+original PDF with the scoped
 Mail reference. The review queue shows unclear or conflicting statements
 without posting them to the ledger.
 

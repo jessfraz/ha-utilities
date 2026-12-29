@@ -1032,7 +1032,7 @@ fn static_response_with_cache(
     content_type: &str,
     cache_control: &'static str,
 ) -> Result<Response<Body>, HttpError> {
-    Response::builder().header("content-type",content_type).header("cache-control", cache_control).header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'").body(content.into()).map_err(|_|HttpError::for_internal_error("response_error".to_owned()))
+    Response::builder().header("content-type",content_type).header("cache-control", cache_control).header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").header("content-security-policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'").body(content.into()).map_err(|_|HttpError::for_internal_error("response_error".to_owned()))
 }
 #[endpoint {method=GET,path="/",tags=["web"]}]
 async fn index(request: RequestContext<Arc<Context>>) -> Result<Response<Body>, HttpError> {

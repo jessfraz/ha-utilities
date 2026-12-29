@@ -428,10 +428,10 @@ async def test_bills_page_filter_and_honest_read_only_detail(
         page.locator(".data-table tbody tr td:nth-child(2) small")
     ).to_have_count(0)
     energy_colors: list[str] = await energy_badges.evaluate_all(
-        "(badges) => badges.map((badge) => getComputedStyle(badge).backgroundColor)"
+        "(badges) => badges.map((badge) => getComputedStyle(badge).color)"
     )
     waste_colors: list[str] = await waste_badges.evaluate_all(
-        "(badges) => badges.map((badge) => getComputedStyle(badge).backgroundColor)"
+        "(badges) => badges.map((badge) => getComputedStyle(badge).color)"
     )
     assert len(set(energy_colors)) == len(set(waste_colors)) == 1
     assert energy_colors[0] != waste_colors[0]
@@ -481,7 +481,7 @@ async def test_bills_page_filter_and_honest_read_only_detail(
     await first_bill.click()
     dialog = page.get_by_role("dialog", name="Bill details")
     await expect(dialog.locator(".account-badge")).to_have_css(
-        "background-color", energy_colors[0]
+        "color", energy_colors[0]
     )
     await expect(dialog.get_by_text("unlocked", exact=True)).to_be_visible()
     await expect(
@@ -640,7 +640,7 @@ async def test_imported_vendor_bills_include_construction_across_pages(
     ).get_by_role("row")
     await expect(rows).to_have_count(26)
     vendor_color = await rows.locator(".account-badge").first.evaluate(
-        "(badge) => getComputedStyle(badge).backgroundColor"
+        "(badge) => getComputedStyle(badge).color"
     )
     await expect(
         page.get_by_role("columnheader", name="Source", exact=True)
@@ -650,9 +650,7 @@ async def test_imported_vendor_bills_include_construction_across_pages(
     await expect(rows).to_have_count(27)
     await expect(rows.last).to_contain_text("Spectrum")
     await expect(rows.last).not_to_contain_text("Construction account")
-    await expect(rows.last.locator(".account-badge")).to_have_css(
-        "background-color", vendor_color
-    )
+    await expect(rows.last.locator(".account-badge")).to_have_css("color", vendor_color)
     await expect(rows.last).to_contain_text("Date unavailable")
     await page.set_viewport_size({"width": 390, "height": 844})
     due = today + timedelta(days=7)
@@ -674,9 +672,7 @@ async def test_imported_vendor_bills_include_construction_across_pages(
     await expect(dialog.get_by_text("Construction account", exact=True)).to_have_count(
         0
     )
-    await expect(dialog.locator(".account-badge")).to_have_css(
-        "background-color", vendor_color
-    )
+    await expect(dialog.locator(".account-badge")).to_have_css("color", vendor_color)
     await expect(dialog.get_by_text("Aerial construction", exact=True)).to_be_visible()
     await expect(
         dialog.get_by_role("link", name="Download invoice", exact=True)
@@ -685,6 +681,11 @@ async def test_imported_vendor_bills_include_construction_across_pages(
         dialog.get_by_role("link", name="Download invoice", exact=True)
     ).to_be_focused()
     await expect(dialog.get_by_text("Date unavailable", exact=True)).to_be_visible()
+    preview = dialog.get_by_role("button", name="Preview invoice")
+    await preview.click()
+    await expect(dialog.get_by_text(source.decode(), exact=True)).to_be_visible()
+    await preview.click()
+    await expect(dialog.get_by_text(source.decode(), exact=True)).to_be_hidden()
     await page.keyboard.press("Escape")
     await page.get_by_role("button", name=re.compile(r"^Filters")).click()
     await filters.get_by_label("Account or vendor").select_option(
@@ -1275,3 +1276,47 @@ async def test_mobile_meter_and_collection_cells_are_visible(
         await expect(cell).to_be_in_viewport(ratio=1)
     await expect(row.locator("td").last).not_to_be_empty()
     await page.screenshot(path=str(tmp_path / "mobile-record.png"))
+
+
+async def test_balances_follow_pages_and_separate_accounts_from_statements(
+    utility_page: Page, web_backend: WebBackend
+) -> None:
+    page = utility_page
+
+    async def balances(route: Route) -> None:
+        more = "page" not in parse_qs(urlsplit(route.request.url).query)
+        await route.fulfill(
+            json={
+                "items": [
+                    {
+                        "account_id": "demo-wm",
+                        "as_of": "2026-02-01T00:00:00Z"
+                        if more
+                        else "2026-03-01T00:00:00Z",
+                        "amount": {
+                            "currency": "USD",
+                            "minor_units": 1745 if more else 1273,
+                        },
+                    }
+                ],
+                "coverage": [],
+                "next_page": "second" if more else None,
+            }
+        )
+
+    await page.route("**/v1/balances?*", balances)
+    await open_app(page, web_backend)
+    await expect(page.get_by_text("$12.73", exact=True)).to_be_visible()
+    await expect(page.get_by_text("$17.45", exact=True)).to_have_count(0)
+
+    async def no_balance(route: Route) -> None:
+        await route.fulfill(json={"items": [], "coverage": [], "next_page": None})
+
+    await page.route("**/v1/balances?*", no_balance)
+    await page.reload()
+    await expect(page.get_by_text("Current balance not reported")).to_be_visible()
+    statement = page.get_by_role("link", name=re.compile("^Statement"))
+    await statement.click()
+    await expect(page.get_by_role("dialog", name="Bill details")).to_be_visible()
+    await page.go_back()
+    await expect(statement).to_be_focused()
