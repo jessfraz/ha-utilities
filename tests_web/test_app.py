@@ -218,6 +218,63 @@ async def assert_horizontal_visibility(page: Page, locator: Locator) -> None:
 
 
 @pytest.mark.parametrize("web_backend", ["bayou_only"], indirect=True)
+async def test_sync_warning_leaves_room_for_balances_in_landscape(
+    utility_page: Page, web_backend: WebBackend
+) -> None:
+    prefix = "/api/hassio_ingress/example/"
+
+    async def ingress(route: Route) -> None:
+        path = route.request.url.removeprefix(web_backend.origin + prefix)
+        response = await route.fetch(
+            url=f"{web_backend.ingress_origin}/{path}",
+            headers={"X-Ingress-Path": prefix.rstrip("/"), "X-Remote-User-Id": "demo"},
+        )
+        if path != "v1/summary":
+            await route.fulfill(response=response)
+            return
+        summary = await response.json()
+        summary["coverage"] = [
+            {
+                "account_id": "demo-energy",
+                "capability": capability,
+                "state": "partial",
+                "reason": reason,
+            }
+            for capability, reason in (
+                ("balances", "previous_cycle_balance_only"),
+                ("usage", "provider_preparing_history"),
+            )
+        ]
+        await route.fulfill(response=response, json=summary)
+
+    page = utility_page
+    host = web_backend.origin + "/abcd0123_utilities"
+    await page.route(web_backend.origin + prefix + "**", ingress)
+    await page.route(
+        host,
+        lambda route: route.fulfill(
+            content_type="text/html",
+            body=f'<body style="margin:0"><iframe src="{prefix}" '
+            'style="display:block;width:100%;height:100vh;border:0"></iframe>',
+        ),
+    )
+    await page.set_viewport_size({"width": 594, "height": 328})
+    await page.goto(host)
+    frame = page.frame_locator("iframe")
+    warning = frame.get_by_role("region", name="Account freshness")
+    await expect(warning).to_contain_text("still preparing your history")
+    for item in (
+        warning.get_by_role("button", name="Sync settings"),
+        frame.get_by_role("heading", name="Reported balances"),
+    ):
+        box = await item.bounding_box()
+        assert box is not None
+        assert 0 <= box["y"] and box["y"] + box["height"] <= 328
+        await assert_horizontal_visibility(page, item)
+    assert await frame.locator("html").evaluate("e => e.scrollWidth <= e.clientWidth")
+
+
+@pytest.mark.parametrize("web_backend", ["bayou_only"], indirect=True)
 async def test_electricity_account_has_no_trash_tab_or_collection_requests(
     utility_page: Page,
     web_backend: WebBackend,
