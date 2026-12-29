@@ -867,7 +867,6 @@ function dailyChart(signal, filters) {
   const section = panel('Daily use', filters ? null : ['View usage', 'usage']);
   section.classList.add('daily');
   const body = node('div', 'Reading saved intervals…', 'daily-body muted');
-  body.setAttribute('role', 'status');
   section.append(body);
   const today = new Date().toISOString().slice(0, 10);
   const to = !filters || (filters.to === today && filters.from !== today) ? shift(today, -1) : filters.to;
@@ -901,23 +900,53 @@ function dailyChart(signal, filters) {
       const range = `${calendarDate(from)} – ${calendarDate(to)} · UTC`;
       body.replaceChildren();
       if (meters.length === 1) body.append(node('span', name(meter)));
+      const readout = node('div', undefined, 'daily-selection');
+      readout.setAttribute('role', 'status');
+      readout.setAttribute('aria-atomic', 'true');
+      const reading = node('strong');
+      const subtitle = node('span', range);
+      readout.append(reading, subtitle);
+      body.append(readout);
       if (complete.length === days.length) {
         const total = complete.reduce((sum, entry) => addReportedQuantities(sum, entry.value), '0');
-        body.append(node('strong', `${format(total)} ${unit}`, 'kit-reading'));
+        reading.textContent = `${format(total)} ${unit}`;
       } else {
-        body.append(node('strong', `${complete.length} of ${days.length} complete days · ${unit}`));
+        reading.textContent = `${complete.length} of ${days.length} complete days · ${unit}`;
       }
-      body.append(node('span', range));
+      const summaryText = reading.textContent;
+      reading.classList.toggle('kit-reading', complete.length === days.length);
       const bars = node('ol', undefined, 'daily-bars');
+      bars.setAttribute('aria-label', 'Daily readings in UTC');
+      const controls = [];
+      function selectDay(index) {
+        const day = days[index];
+        const reset = controls[index].getAttribute('aria-pressed') === 'true';
+        controls.forEach((control, i) => control.setAttribute('aria-pressed', String(i === index && !reset)));
+        reading.textContent = reset ? summaryText : day.value === null ? 'Incomplete day' : `${format(day.value)} ${unit}`;
+        reading.classList.toggle('kit-reading', reset ? complete.length === days.length : day.value !== null);
+        subtitle.textContent = reset ? range : `${calendarDate(day.day)} · UTC`;
+      }
       const peak = Math.max(0, ...complete.map(entry => Number(entry.value)));
       for (const { day, value } of days) {
         const bar = node('li');
         const date = new Date(day).toLocaleDateString(undefined, { weekday: 'short', timeZone: 'UTC' });
         const text = value === null ? 'Incomplete' : `${format(value)} ${unit}`;
         bar.title = `${calendarDate(day)}: ${text}`;
-        bar.append(node('span', bar.title, 'kit-visually-hidden'));
-        const column = node('div');
-        column.setAttribute('aria-hidden', 'true');
+        const column = node('button');
+        column.type = 'button';
+        column.setAttribute('aria-label', bar.title);
+        column.setAttribute('aria-pressed', 'false');
+        const index = controls.length;
+        controls.push(column);
+        column.addEventListener('click', () => selectDay(index));
+        column.addEventListener('keydown', event => {
+          if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+          const next = index + (event.key === 'ArrowRight' ? 1 : -1);
+          event.preventDefault();
+          if (!controls[next]) return;
+          controls[next].focus({ preventScroll: true });
+          if (controls[next].getAttribute('aria-pressed') !== 'true') selectDay(next);
+        });
         const fill = node('span');
         if (value !== null) {
           fill.style.height = `${100 * Number(value) / (peak || 1)}px`;

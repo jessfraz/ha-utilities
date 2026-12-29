@@ -144,9 +144,10 @@ new charges. Neither a bill nor a missing balance establishes payment.
 
 Daily use shows up to seven days of saved interval data, one service and
 unit at a time. Days follow the interval API's UTC dates. Select a meter to
-compare days. A missing reading, overlap or interval across midnight prevents
-a day total, and the chart only totals complete ranges. The table retains
-the individual readings, including those from incomplete days.
+compare days. Select a day for its reading, then select it again for the range.
+A missing reading, overlap or interval across midnight prevents a day total,
+and the chart only totals complete ranges. The table retains the individual
+readings, including those from incomplete days.
 
 ## Insights
 
