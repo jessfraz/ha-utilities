@@ -178,12 +178,15 @@ async def test_paper_bills_stays_in_utilities_on_click_back_and_refresh(
                     content_type=result.content_type,
                 )
 
-        async def host(_request: web.Request) -> web.Response:
+        async def host(request: web.Request) -> web.Response:
+            # A restored panel can load the iframe with its own route fragment.
+            route = "#paper-bills" if request.path.endswith("/paper-bills") else ""
             return web.Response(
                 content_type="text/html",
                 text=f"""
                 <home-assistant></home-assistant>
-                <label>Shell note<input></label><iframe src="{prefix}"></iframe>
+                <label>Shell note<input></label>
+                <iframe src="{prefix}{route}" width="320" height="540"></iframe>
                 <script>
                 document.querySelector('home-assistant').hass = {{
                   panels: {{}}, fetchWithAuth: (path, init) => fetch(path, init)
@@ -268,6 +271,19 @@ async def test_paper_bills_stays_in_utilities_on_click_back_and_refresh(
         await expect(page.get_by_role("textbox")).to_have_value("keep this shell")
         await frame.get_by_role("link", name="Spectrum").click()
         await expect(frame.get_by_role("heading", name="Spectrum")).to_be_visible()
+        review = frame.locator("utilities-mail-review")
+        await expect(review.get_by_label("Issued on")).to_be_visible()
+        for width in (320, 680):
+            await page.locator("iframe").evaluate(
+                "(el, width) => el.style.width = width + 'px'", width
+            )
+            assert await review.locator("input[type=date], select").evaluate_all(
+                """fields => fields.length > 0 && fields.every(field => {
+                  const box = field.getBoundingClientRect();
+                  const owner = field.closest('label').getBoundingClientRect();
+                  return box.height >= 44 && box.right <= owner.right + 1;
+                })"""
+            )
         assert page.url == str(server.make_url(f"{sidebar}/paper-bills/review/{key}"))
         provider_requests = 0
 
@@ -317,3 +333,11 @@ async def test_paper_bills_stays_in_utilities_on_click_back_and_refresh(
         await expect(
             frame.get_by_role("heading", name="Settings", exact=True)
         ).to_be_visible()
+
+        await page.goto(str(server.make_url(f"{sidebar}/paper-bills")))
+        await expect(frame.get_by_role("link", name="Spectrum")).to_be_visible()
+        await expect(more_views).to_have_accessible_name("More views, Paper bills")
+        await expect(nav.get_by_role("link", name="Paper bills")).to_be_hidden()
+        picker = frame.get_by_role("combobox", name="Paper bill status")
+        await expect(picker).to_be_visible()
+        assert await picker.evaluate("el => el.getBoundingClientRect().height >= 44")

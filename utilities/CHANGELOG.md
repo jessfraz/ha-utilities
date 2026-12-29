@@ -1,3 +1,9 @@
+# 0.1.41
+
+- Keep the view menu off the review queue when opening a paper bill. Fit date
+  fields to the form and give the status and account pickers a full tap target
+  on iPhone.
+
 # 0.1.40
 
 - Make the overview, usage charts and bill history easy to switch between.
