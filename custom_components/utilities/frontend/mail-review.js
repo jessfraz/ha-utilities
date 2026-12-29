@@ -300,8 +300,13 @@ class UtilitiesMailReview extends HTMLElement {
       const review = this.#link(issuer, `/review/${encodeURIComponent(row.id)}`);
       review.dataset.reviewId = row.id;
       first ??= review;
+      card.className = 'queue-entry';
       card.append(review);
-      if (row.draft.issued_on) card.append(element('p', row.draft.issued_on));
+      if (Number.isSafeInteger(row.draft.amount_due_minor)) {
+        const amount = (row.draft.amount_due_minor / 100).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
+        card.append(element('strong', amount));
+      }
+      if (row.draft.issued_on) card.append(element('p', `Issued ${row.draft.issued_on}`));
       if (row.problem?.message || row.reason) card.append(element('p', row.problem?.message ?? reasons[row.reason]));
       rows.append(card);
     }
@@ -396,13 +401,15 @@ class UtilitiesMailReview extends HTMLElement {
     const submit = element('button', draft.issuer === 'starlink' ? 'Match an existing bill' : 'Match and import');
     submit.type = 'submit';
     form.append(
+      element('h3', 'Match the printed account'),
       providerLabel, originLabel, field('Printed account number', 'printed', 'text', '', true),
+      element('h3', 'Check against the original'),
       field('Invoice or statement number', 'reference', 'text', draft.reference),
       field('Issued on', 'issued', 'date', draft.issued_on, true),
       field('Due on', 'due', 'date', draft.due_on),
       field('Billing period starts', 'start', 'date', draft.period?.start),
       field('Billing period ends', 'end', 'date', shiftedDay(draft.period?.end_exclusive, -1)),
-      field('Amount due (USD)', 'amount', 'text', draft.amount_due_minor === null ? '' : (draft.amount_due_minor / 100).toFixed(2), true),
+      field('Amount due (USD)', 'amount', 'text', draft.amount_due_minor == null ? '' : (draft.amount_due_minor / 100).toFixed(2), true),
       remember, submit,
     );
     form.addEventListener('submit', async event => {

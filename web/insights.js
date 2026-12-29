@@ -204,12 +204,20 @@ export function createInsights({ node, api, panel, badge, openBill, accountName,
         item.setAttribute('aria-pressed', String(item === cell));
       }
       selection.textContent = cell.getAttribute('aria-label');
-      if (focus) cell.focus({ preventScroll: true });
+      if (focus) {
+        cell.focus({ preventScroll: true });
+        const viewport = chart.parentElement;
+        const box = cell.getBoundingClientRect();
+        const bounds = viewport.getBoundingClientRect();
+        if (box.left < bounds.left + 36 || box.right > bounds.right)
+          viewport.scrollLeft += box.left - bounds.left - viewport.clientWidth / 2;
+      }
     };
     // Day labels and fixed hourly bins stay aligned on a 320 px display.
-    const axis = () => {
+    const axis = (detailed = false) => {
       const labels = node('div', undefined, 'ins-axis');
-      for (const h of [0, 6, 12, 18]) labels.append(node('span', time(h)));
+      const hours = detailed ? Array.from({ length: 24 }, (_, hour) => hour) : [0, 6, 12, 18];
+      for (const h of hours) labels.append(node('span', detailed ? String(h).padStart(2, '0') : time(h)));
       return labels;
     };
     grid.forEach((values, d) => {
@@ -240,7 +248,7 @@ export function createInsights({ node, api, panel, badge, openBill, accountName,
     const note = plan ? `Orange marks ${windowText(plan)} on the billed plan.` : 'The billed plan is unknown.';
     const summary = largest ? `${time(busiest)} has the highest average use at ${kwh(largest)}.` : 'The meter reported zero use.';
     const section = container('Daily pattern', para(`${summary} ${note}`), group('ins-box', hourChart, axis()),
-      node('h3', 'By day and hour'), group('ins-map', chart, axis()), selection,
+      node('h3', 'By day and hour'), group('ins-map', chart, axis(true)), selection,
       para('Darker squares use more electricity. Select one or use the arrow keys to inspect it. All times are Pacific. Blank squares have no readings.'));
     const baseline = nights(days);
     if (baseline) {

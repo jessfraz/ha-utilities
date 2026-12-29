@@ -1,3 +1,9 @@
+# 0.1.40
+
+- Make the overview, usage charts and bill history easy to switch between.
+  Keep gaps in readings, review actions and connection problems visible where
+  they matter.
+
 # 0.1.39
 
 - Put Sync settings beside the warning on short landscape screens. Keep the
