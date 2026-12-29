@@ -1,3 +1,9 @@
+# 0.1.42
+
+- Start the hourly map at the highlighted reading and keep it visible when the
+  screen turns. Move across the day with arrows or a swipe, with a full tap
+  target for each hour.
+
 # 0.1.41
 
 - Keep the view menu off the review queue when opening a paper bill. Fit date

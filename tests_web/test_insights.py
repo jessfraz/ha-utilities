@@ -73,8 +73,13 @@ def sample_data() -> tuple[list[dict[str, object]], list[dict[str, int]]]:
     return bills, intervals
 
 
-async def display(page: Page, backend: WebBackend, *, gap: bool = False) -> None:
+async def display(
+    page: Page, backend: WebBackend, *, gap: bool = False, evening_peak: bool = False
+) -> None:
     bills, intervals = sample_data()
+    if evening_peak:
+        for reading in intervals[20::24]:
+            reading["wh"] = 2000
     if gap:
         intervals.pop(31 * 24 + 8)
 
@@ -126,6 +131,47 @@ async def test_bill_check_costs_rates_and_moving_peak_load(
     )
     await expect(page.get_by_text("744 kWh", exact=True).first).to_be_visible()
     assert "POST" not in requests
+
+
+async def test_hour_map_opens_on_the_reading_and_follows_rotation(
+    utility_page: Page, web_backend: WebBackend
+) -> None:
+    page = utility_page
+    await page.set_viewport_size({"width": 320, "height": 820})
+    await display(page, web_backend, evening_peak=True)
+    day = page.locator(".ins-map")
+    peak = page.get_by_role("button", name="Monday, 8 pm: 2 kWh")
+    await expect(peak).to_have_attribute("aria-pressed", "true")
+    await day.scroll_into_view_if_needed()
+    await expect(peak).to_be_in_viewport(ratio=0.99)
+
+    await page.get_by_role("button", name="Earlier hours").click()
+    await expect(peak).not_to_be_in_viewport()
+    await page.get_by_role("button", name="Later hours").click()
+    await expect(peak).to_be_in_viewport(ratio=0.99)
+
+    await peak.press("ArrowUp")
+    await expect(peak).to_be_focused()
+    await peak.press("ArrowDown")
+    tuesday = page.get_by_role("button", name="Tuesday, 8 pm: 2 kWh")
+    await expect(tuesday).to_be_focused()
+    await expect(page.locator(".ins-caption")).to_have_text("Tuesday, 8 pm: 2 kWh")
+    for width in (950, 390, 320):
+        await page.set_viewport_size({"width": width, "height": 820})
+        await day.scroll_into_view_if_needed()
+        await expect(tuesday).to_be_in_viewport(ratio=0.99)
+        assert await day.get_by_role("button").evaluate_all(
+            "cells => cells.length === 168 && cells.every(cell => "
+            "cell.clientWidth >= 44 && cell.clientHeight >= 44)"
+        )
+    await tuesday.press("Home")
+    midnight = page.get_by_role("button", name="Tuesday, 12 am: 1 kWh")
+    await expect(midnight).to_be_focused()
+    await expect(midnight).to_be_in_viewport(ratio=0.99)
+    await midnight.press("End")
+    late = page.get_by_role("button", name="Tuesday, 11 pm: 1 kWh")
+    await expect(late).to_be_focused()
+    await expect(late).to_be_in_viewport(ratio=0.99)
 
 
 async def test_gaps_disable_estimates_only_for_the_affected_period(
