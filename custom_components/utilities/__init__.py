@@ -1,13 +1,15 @@
 """Home Assistant entities and authenticated access to the Utilities read model."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.setup import async_when_setup
@@ -17,11 +19,52 @@ from .client import UtilitiesClient
 from .const import CONF_BACKEND_URL, CONF_TOKEN, DOMAIN
 from .coordinator import UtilitiesCoordinator
 from .http import UtilitiesView
+from .models import CollectionSync
 from .repairs import VERSION_REPAIR
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 PLATFORMS = [Platform.SENSOR, Platform.CALENDAR]
 type UtilitiesConfigEntry = ConfigEntry[UtilitiesCoordinator]
+
+
+@callback
+def async_track_collection_entity(
+    hass: HomeAssistant,
+    entry: UtilitiesConfigEntry,
+    platform: Platform,
+    key: str,
+    add: Callable[[], None],
+) -> None:
+    """Reconcile pickup entities on setup and when live bindings change."""
+    coordinator = entry.runtime_data
+    published: bool | None = None
+
+    @callback
+    def reconcile() -> None:
+        nonlocal published
+        if not coordinator.active or not coordinator.last_update_success:
+            return
+        configured = (
+            coordinator.data.summary.collection_sync
+            is not CollectionSync.NOT_CONFIGURED
+        )
+        if configured == published:
+            return
+        if configured:
+            add()
+        else:
+            # Skipping setup alone leaves an unavailable restored state in HA.
+            registry = er.async_get(hass)
+            identity = registry.async_get_entity_id(
+                platform, DOMAIN, f"{entry.entry_id}_{key}"
+            )
+            if identity and (entity := registry.async_get(identity)):
+                if entity.config_entry_id == entry.entry_id:
+                    registry.async_remove(identity)
+        published = configured
+
+    reconcile()
+    entry.async_on_unload(coordinator.async_add_listener(reconcile))
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:

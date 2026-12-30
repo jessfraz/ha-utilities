@@ -214,11 +214,20 @@ class AccountIdentity:
         return f"{company} ({kinds})" if kinds else company
 
 
+class CollectionSync(StrEnum):
+    """Sync status of bound waste and recycling services only."""
+
+    NOT_CONFIGURED = "not_configured"
+    FRESH = "fresh"
+    STALE = "stale"
+
+
 @dataclass(frozen=True, slots=True)
 class Summary:
     accounts: int
     bills: int
     collections: int
+    collection_sync: CollectionSync | None
     usage_intervals: int
     coverage: tuple[Coverage, ...]
     last_synced_at: datetime | None
@@ -226,6 +235,13 @@ class Summary:
     stale: bool
     manual_accounts_stale: bool
     stale_automatic_accounts: tuple[StaleAutomaticAccount, ...]
+
+    @property
+    def collections_stale(self) -> bool:
+        # Older apps have only a global sync status, not a service inventory.
+        if self.collection_sync is None:
+            return self.stale
+        return self.collection_sync is not CollectionSync.FRESH
 
     @classmethod
     def parse(cls, value: object) -> Summary:
@@ -240,12 +256,27 @@ class Summary:
         automatic = tuple(StaleAutomaticAccount.parse(item) for item in automatic_rows)
         if len({account.account_id for account in automatic}) != len(automatic):
             raise ValueError("Repeated automatic account")
+        accounts = count(row.get("accounts"))
+        collections = count(row.get("collections"))
+        reports = coverage(row.get("coverage"))
+        sync = row.get("collection_sync")
+        collection_sync = CollectionSync(text(sync)) if sync is not None else None
+        if collection_sync is None and not collections:
+            # During an upgrade, only retire a legacy calendar when every
+            # live account explicitly disclaims pickup support.
+            live = accounts - count(row.get("import_only_accounts", 0))
+            sources = [item for item in reports if item.capability == "collections"]
+            if len({item.account_id for item in sources}) == live and all(
+                item.state == "unsupported" for item in sources
+            ):
+                collection_sync = CollectionSync.NOT_CONFIGURED
         return cls(
-            count(row.get("accounts")),
+            accounts,
             count(row.get("bills")),
-            count(row.get("collections")),
+            collections,
+            collection_sync,
             count(row.get("usage_intervals")),
-            coverage(row.get("coverage")),
+            reports,
             optional_timestamp(row.get("last_synced_at")),
             optional_timestamp(row.get("last_imported_at")),
             stale,

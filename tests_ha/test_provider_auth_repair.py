@@ -14,6 +14,7 @@ from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.utilities import UtilitiesConfigEntry, repairs
 from custom_components.utilities.const import DOMAIN
+from custom_components.utilities.diagnostics import async_get_config_entry_diagnostics
 
 from .conftest import Backend, coverage, json_response
 
@@ -98,6 +99,60 @@ async def test_live_auth_failure_creates_an_owned_fixable_native_repair(
         ir.async_get(hass).async_get_issue(DOMAIN, f"{entry.entry_id}_provider_auth")
         is None
     )
+
+
+async def test_diagnostics_follow_owned_repairs_without_identifying_connections(
+    hass: HomeAssistant, entry: UtilitiesConfigEntry, backend: Backend
+) -> None:
+    await auth_issue(hass, entry, backend)
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    flags = diagnostics["repairs"]
+    assert isinstance(flags, dict)
+    assert flags["provider_auth"] is True
+    assert flags["provider_reauthentication"] is True
+    assert flags["provider_usage_delayed"] is False
+    assert not any(
+        secret in json.dumps(diagnostics)
+        for secret in (CONNECTION_ID, "example-account", "Example Electric Company")
+    )
+    connection_response(backend, authenticated=True)
+    backend.coverage = [coverage("services"), coverage("usage")]
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    flags = (await async_get_config_entry_diagnostics(hass, entry))["repairs"]
+    assert isinstance(flags, dict)
+    assert flags["provider_auth"] is False
+    assert flags["provider_reauthentication"] is False
+    assert flags["provider_usage_delayed"] is True
+    backend.usage.append(usage())
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    flags = (await async_get_config_entry_diagnostics(hass, entry))["repairs"]
+    assert isinstance(flags, dict)
+    assert flags["provider_usage_delayed"] is False
+
+
+async def test_sign_in_and_imported_bills_do_not_raise_a_second_coverage_warning(
+    hass: HomeAssistant, entry: UtilitiesConfigEntry, backend: Backend
+) -> None:
+    issue_id = await auth_issue(hass, entry, backend)
+    backend.coverage.extend(
+        [
+            coverage("bills", "partial", "document_import"),
+            coverage("collections", "unsupported", "provider_not_supported"),
+        ]
+    )
+    registry = ir.async_get(hass)
+    generic = f"{entry.entry_id}_coverage_incomplete"
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert registry.async_get_issue(DOMAIN, issue_id) is not None
+    assert registry.async_get_issue(DOMAIN, generic) is None
+    # A separate data gap is not explained by the sign-in failure.
+    backend.coverage.append(coverage("balances", "unavailable", "provider_unavailable"))
+    await entry.runtime_data.async_refresh()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert registry.async_get_issue(DOMAIN, generic) is not None
 
 
 async def test_native_fix_opens_existing_sign_in_and_backfills_only_after_verification(

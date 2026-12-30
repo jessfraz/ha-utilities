@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 from aiohttp import ClientError
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
@@ -11,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from . import UtilitiesConfigEntry
+from . import UtilitiesConfigEntry, async_track_collection_entity
 from .client import ResponseTooLarge
 from .const import DOMAIN
 from .coordinator import UtilitiesCoordinator
@@ -23,7 +24,15 @@ async def async_setup_entry(
     entry: UtilitiesConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    async_add_entities([CollectionCalendar(entry.runtime_data, entry.entry_id)])
+    async_track_collection_entity(
+        hass,
+        entry,
+        Platform.CALENDAR,
+        "collections_calendar",
+        lambda: async_add_entities(
+            [CollectionCalendar(entry.runtime_data, entry.entry_id)]
+        ),
+    )
 
 
 class CollectionCalendar(CoordinatorEntity[UtilitiesCoordinator], CalendarEntity):
@@ -43,10 +52,9 @@ class CollectionCalendar(CoordinatorEntity[UtilitiesCoordinator], CalendarEntity
     def available(self) -> bool:
         return (
             super().available
-            and not self.coordinator.data.summary.stale
+            and not self.coordinator.data.summary.collections_stale
             and (
-                self.coordinator.data.collections_coverage
-                is not CollectionCoverage.INCOMPLETE
+                self.coordinator.data.collections_complete
                 or bool(self.coordinator.data.collections)
             )
         )
@@ -95,7 +103,7 @@ class CollectionCalendar(CoordinatorEntity[UtilitiesCoordinator], CalendarEntity
             UpdateFailed,
         ) as err:
             raise HomeAssistantError("Cannot read the collection schedule") from err
-        if not coordinator.active or coordinator.data.summary.stale:
+        if not coordinator.active or coordinator.data.summary.collections_stale:
             raise HomeAssistantError("Collection data is unavailable or stale")
         complete = coverage is CollectionCoverage.COMPLETE
         events = [
@@ -104,6 +112,6 @@ class CollectionCalendar(CoordinatorEntity[UtilitiesCoordinator], CalendarEntity
             if (event := row.event(complete=complete)).start_datetime_local < end_date
             and event.end_datetime_local > start_date
         ]
-        if not events and coverage is CollectionCoverage.INCOMPLETE:
+        if not events and not complete:
             raise HomeAssistantError("Collection coverage is incomplete")
         return events

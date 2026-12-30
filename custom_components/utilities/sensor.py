@@ -5,24 +5,25 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorEntityDescription,
 )
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from . import UtilitiesConfigEntry
+from . import UtilitiesConfigEntry, async_track_collection_entity
 from .const import DOMAIN
 from .coordinator import UtilitiesCoordinator
 
+COLLECTIONS = SensorEntityDescription(
+    key="collections", translation_key="collections", icon="mdi:trash-can-outline"
+)
 DESCRIPTIONS = (
     SensorEntityDescription(
         key="accounts", translation_key="accounts", icon="mdi:account-group-outline"
     ),
     SensorEntityDescription(
         key="bills", translation_key="bills", icon="mdi:receipt-text-outline"
-    ),
-    SensorEntityDescription(
-        key="collections", translation_key="collections", icon="mdi:trash-can-outline"
     ),
     SensorEntityDescription(
         key="usage_intervals",
@@ -51,6 +52,15 @@ async def async_setup_entry(
     async_add_entities(
         UtilitiesSensor(entry.runtime_data, entry.entry_id, description)
         for description in DESCRIPTIONS
+    )
+    async_track_collection_entity(
+        hass,
+        entry,
+        Platform.SENSOR,
+        COLLECTIONS.key,
+        lambda: async_add_entities(
+            [UtilitiesSensor(entry.runtime_data, entry.entry_id, COLLECTIONS)]
+        ),
     )
 
 

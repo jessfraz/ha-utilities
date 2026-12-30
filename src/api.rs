@@ -519,15 +519,43 @@ async fn summary(request: RequestContext<Arc<Context>>) -> Result<PrivateOk<Summ
         .bindings(&context.config.deployment)
         .await
         .map_err(store_error)?;
-    let (ids, unconfigured): (Vec<_>, Vec<_>) = (
-        bindings.iter().map(|account| account.id.clone()).collect(),
-        bindings
+    let ids: Vec<_> = bindings.iter().map(|account| account.id.clone()).collect();
+    let (mut summary, live) = context
+        .store
+        .summary_with_live_accounts(&ids)
+        .await
+        .map_err(store_error)?;
+    let mut pickups = Vec::new();
+    let mut manual = Vec::new();
+    for account in bindings.iter().filter(|account| live.contains(&account.id)) {
+        if account
+            .services
             .iter()
-            .filter(|account| !context.providers.configured(account.provider))
-            .map(|account| account.id.clone())
-            .collect(),
-    );
-    let mut summary = context.store.summary(&ids).await.map_err(store_error)?;
+            .any(|service| matches!(service.kind, ServiceKind::Waste | ServiceKind::Recycling))
+        {
+            pickups.push(account.id.clone());
+        }
+        if !context.providers.configured(account.provider) {
+            manual.push(account.id.clone());
+        }
+    }
+    // An imported bill is not a pickup feed. A bound service with expired
+    // credentials is still a feed, even if it has never returned a pickup.
+    summary.collection_sync = Some(if pickups.is_empty() {
+        CollectionSync::NotConfigured
+    } else if summary.stale
+        && (pickups.len() == live.len()
+            || context
+                .store
+                .freshness(&pickups)
+                .await
+                .map_err(store_error)?
+                .1)
+    {
+        CollectionSync::Stale
+    } else {
+        CollectionSync::Fresh
+    });
     let cutoff = chrono::Utc::now() - chrono::Duration::days(40);
     summary.stale_automatic_accounts = context
         .store
@@ -538,18 +566,6 @@ async fn summary(request: RequestContext<Arc<Context>>) -> Result<PrivateOk<Summ
         .filter(|(provider, _)| context.providers.configured(*provider))
         .map(|(_, item)| item)
         .collect();
-    let manual = if unconfigured.is_empty() {
-        Vec::new()
-    } else {
-        context
-            .store
-            .import_states(&unconfigured)
-            .await
-            .map_err(store_error)?
-            .into_iter()
-            .filter_map(|account| (account.mode == IngestionMode::Live).then_some(account.id))
-            .collect::<Vec<_>>()
-    };
     summary.stale_manual_accounts = context
         .store
         .stale_manual_accounts(

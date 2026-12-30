@@ -15,6 +15,7 @@ from homeassistant.components.homeassistant import exposed_entities
 from homeassistant.config_entries import SOURCE_USER, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import llm
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
@@ -97,6 +98,24 @@ async def connect_backend(
     await hass.async_block_till_done(wait_background_tasks=True)
     assert entry.state is ConfigEntryState.LOADED
     return entry
+
+
+@pytest.mark.parametrize("web_backend", ["bayou_only"], indirect=True)
+async def test_electricity_only_has_no_collection_entities(
+    hass: HomeAssistant,
+    web_backend: WebBackend,
+    hass_client: ClientSessionGenerator,
+) -> None:
+    entry = await connect_backend(hass, web_backend)
+    registry = er.async_get(hass)
+    assert hass.states.get(entity_id(hass, entry, "bills")) is not None
+    assert not hass.states.async_entity_ids("calendar")
+    assert not any(
+        row.unique_id.endswith(("_collections", "_collections_calendar"))
+        for row in er.async_entries_for_config_entry(registry, entry.entry_id)
+    )
+    client = await hass_client()
+    assert await (await client.get("/api/calendars")).json() == []
 
 
 async def test_native_store_read_model_is_shared_by_ha_and_assist(
