@@ -24,6 +24,7 @@ from .models import (
     AccountIdentity,
     Collection,
     CollectionCoverage,
+    CollectionSync,
     Coverage,
     ProviderId,
     Snapshot,
@@ -559,10 +560,13 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
                 else:
                     self.version_repairs.async_report(version)
             summary = Summary.parse(await self.read("/v1/summary"))
-            today = dt_util.now().date()
-            collections, collection_coverage = await self.collections(
-                today.isoformat(), (today + timedelta(days=31)).isoformat()
-            )
+            if summary.collection_sync is CollectionSync.NOT_CONFIGURED:
+                collections, collection_coverage = (), CollectionCoverage.UNSUPPORTED
+            else:
+                today = dt_util.now().date()
+                collections, collection_coverage = await self.collections(
+                    today.isoformat(), (today + timedelta(days=31)).isoformat()
+                )
         except (ClientError, TimeoutError, ResponseTooLarge, ValueError) as err:
             raise UpdateFailed("Cannot read Utilities") from err
         energy_incomplete = False
@@ -590,8 +594,14 @@ class UtilitiesCoordinator(DataUpdateCoordinator[Snapshot]):
                     and row.account_id not in self._repairable_auth_accounts
                     for row in summary.coverage
                 ),
-                "coverage_incomplete": bool(states & {"partial", "unavailable"})
-                or not summary.coverage,
+                # Imported records are partial by design. When sign-in blocks
+                # a read, its own Repair already explains the missing data.
+                "coverage_incomplete": not summary.coverage
+                or any(
+                    (row.state == "partial" and row.reason != "document_import")
+                    or (row.state == "unavailable" and row.reason not in AUTH_REASONS)
+                    for row in summary.coverage
+                ),
                 "stale_data": summary.manual_accounts_stale,
                 "energy_statistics": energy_incomplete,
             }

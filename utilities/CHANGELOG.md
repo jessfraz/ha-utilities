@@ -1,3 +1,10 @@
+# 0.1.43
+
+- Show the collection calendar and count only for live waste or recycling
+  services. A failed electricity sync no longer hides current pickups.
+- Include sign-in repairs and delayed readings in Home Assistant diagnostics.
+  Avoid a second coverage warning for blocked reads and imported bills.
+
 # 0.1.42
 
 - Start the hourly map at the highlighted reading and keep it visible when the

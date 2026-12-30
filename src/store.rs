@@ -320,11 +320,21 @@ impl Store {
     }
 
     pub async fn summary(&self, accounts: &[String]) -> Result<Summary, StoreError> {
+        self.summary_with_live_accounts(accounts)
+            .await
+            .map(|(summary, _)| summary)
+    }
+
+    pub(crate) async fn summary_with_live_accounts(
+        &self,
+        accounts: &[String],
+    ) -> Result<(Summary, Vec<String>), StoreError> {
         let mut query = summary_sql(accounts);
         let mut summary = Summary {
             accounts: accounts.len(),
             bills: 0,
             collections: 0,
+            collection_sync: None,
             usage_intervals: 0,
             coverage: self
                 .coverage()
@@ -379,7 +389,7 @@ impl Store {
         };
         summary.last_synced_at = last;
         summary.stale = stale;
-        Ok(summary)
+        Ok((summary, native))
     }
 
     pub(crate) async fn freshness(

@@ -481,11 +481,23 @@ pub struct ListQuery {
     pub page: Option<String>,
 }
 
+/// Freshness of live pickup services, independent of bills and other utilities.
+#[derive(JsonSchema, Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionSync {
+    NotConfigured,
+    Fresh,
+    Stale,
+}
+
 #[derive(JsonSchema, Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Summary {
     pub accounts: usize,
     pub bills: u64,
     pub collections: u64,
+    /// Older servers did not distinguish a missing service from an empty schedule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_sync: Option<CollectionSync>,
     pub usage_intervals: u64,
     pub coverage: Vec<Coverage>,
     pub last_synced_at: Option<DateTime<Utc>>,

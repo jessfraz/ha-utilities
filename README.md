@@ -37,10 +37,12 @@ from the Rust types, also available with `utilities --openapi PATH`.
 
 Add this repository to the HA app store and install the Utilities integration
 from Marketplace, or extract the release's `utilities.zip` into
-`custom_components/utilities`. It supplies a collection calendar, sensors,
-guarded Energy statistics, redacted diagnostics, Repairs, and explicitly exposed
-read-only Assist tools. Version Repairs remain available when the first data
-refresh fails. Native HA cold backups own recovery.
+`custom_components/utilities`. It supplies sensors, guarded Energy statistics,
+redacted diagnostics, Repairs, and explicitly exposed read-only Assist tools.
+The pickup calendar and collection count appear only for live waste or
+recycling services, not imported bills. Their schedule uses the pickup
+providers' sync status, independent of other utilities. Version Repairs remain
+available when the first data refresh fails. Native HA cold backups own recovery.
 
 [Provider contracts and limits](PROVIDERS.md) explain coverage. Sync only reads
 data. Hosted setup creates a Bayou customer after explicit consent; it does not

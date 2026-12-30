@@ -11,8 +11,8 @@ use ha_utilities::{
         SourceRef, SourceRole, digest,
     },
     models::{
-        Bill, ListQuery, Observation, Page, ProviderId, Service, ServiceKind, Summary, SyncJob,
-        SyncState, Usage, UsageUnit,
+        Bill, CollectionSync, ListQuery, Observation, Page, ProviderId, Service, ServiceKind,
+        Summary, SyncJob, SyncState, Usage, UsageUnit,
     },
     store::{Store, StoreError},
     utility::SyncPage,
@@ -436,6 +436,55 @@ async fn replacing_measured_intervals_and_validating_charge_units_are_atomic() {
         .await
         .unwrap();
     assert_eq!(count, 2);
+}
+
+#[tokio::test]
+async fn pickup_sync_tracks_live_services_not_bills_or_other_accounts() {
+    let app = support::App::start().await;
+    let client = Client::new(&app.url, Transport::Native, support::TOKEN).unwrap();
+    let mut config = (*app.config).clone();
+    let mut waste = config.accounts.remove(0);
+    assert_eq!(
+        client.summary().await.unwrap().collection_sync,
+        Some(CollectionSync::Stale)
+    );
+    let job = app.store.start_job(&waste.id).await.unwrap();
+    app.store
+        .finish_job(&job.id, SyncState::Complete, 0, None)
+        .await
+        .unwrap();
+    let summary = client.summary().await.unwrap();
+    assert!(summary.stale);
+    assert_eq!(summary.collections, 0);
+    assert_eq!(summary.collection_sync, Some(CollectionSync::Fresh));
+
+    app.store.register(&config).await.unwrap();
+    let source = document(&app.store, b"Paper waste bill").await;
+    let mut bill = request(json!([{
+        "kind": "bill",
+        "reference": {"kind": "invoice_number", "value": "WASTE-1"},
+        "issued_on": "2025-02-20",
+        "totals": {"new_charges_minor": 1000},
+        "sources": [{"sha256": source, "role": "invoice"}]
+    }]));
+    bill.account.id = "paper-waste".into();
+    bill.account.provider = ImportProvider::WasteManagement;
+    bill.account.services[0].kind = ServiceKind::Waste;
+    app.store.import(&config.deployment, bill).await.unwrap();
+    assert_eq!(
+        client.summary().await.unwrap().collection_sync,
+        Some(CollectionSync::NotConfigured)
+    );
+
+    waste.id = "demo-recycling".into();
+    waste.services[0].kind = ServiceKind::Recycling;
+    config.accounts.push(waste);
+    app.store.register(&config).await.unwrap();
+    assert_eq!(
+        client.summary().await.unwrap().collection_sync,
+        Some(CollectionSync::Stale)
+    );
+    app.close().await;
 }
 
 #[tokio::test]
