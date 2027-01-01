@@ -1,3 +1,8 @@
+# 0.1.44
+
+- Give the selected meter and day more room on wide screens. Keep incomplete
+  readings explicit even when the chart is collapsed.
+
 # 0.1.43
 
 - Show the collection calendar and count only for live waste or recycling

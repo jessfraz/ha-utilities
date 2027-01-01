@@ -1,4 +1,4 @@
-import { createAppNavigation, createViewMenu, createMetricGroup, createPdfDocument, createStatusBadge, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, revealCurrentView, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
+import { adaptDisclosure, createAppNavigation, createViewMenu, createMetricGroup, createPdfDocument, createStatusBadge, homeAssistantReviewHost, dismissOnBackdrop, isPlainNavigationClick, mountAppShell, revealCurrentView, setNotice } from './shell.js?v=__HA_KIT_ASSET_ID__';
 import { shift } from './insight-model.js?v=__HA_APP_ASSET_ID__';
 import { createInsights } from './insights.js?v=__HA_APP_ASSET_ID__';
 import { createConnections } from './connections.js?v=__HA_APP_ASSET_ID__';
@@ -892,6 +892,13 @@ function dailyChart(signal, filters) {
       select.addEventListener('change', () => draw(meters[select.selectedIndex]));
       section.insertBefore(select, body);
     }
+    const lead = node('div', undefined, 'kit-lead');
+    const chart = node('details', undefined, 'kit-disclosure');
+    const plot = node('div');
+    chart.append(node('summary', 'Daily readings'), plot);
+    body.classList.add('kit-overview');
+    body.replaceChildren(lead, chart);
+    adaptDisclosure(chart);
     function draw(meter) {
       const factor = meter.unit === 'Wh' ? 1000 : 1;
       const unit = ['Wh', 'KWh'].includes(meter.unit) ? 'kWh' : meter.unit;
@@ -899,15 +906,15 @@ function dailyChart(signal, filters) {
       const days = meter.days;
       const complete = days.filter(entry => entry.value !== null);
       const range = `${calendarDate(from)} – ${calendarDate(to)} · UTC`;
-      body.replaceChildren();
-      if (meters.length === 1) body.append(node('span', name(meter)));
+      lead.replaceChildren();
+      if (meters.length === 1) lead.append(node('span', name(meter)));
       const readout = node('div', undefined, 'daily-selection');
       readout.setAttribute('role', 'status');
       readout.setAttribute('aria-atomic', 'true');
       const reading = node('strong');
       const subtitle = node('span', range);
       readout.append(reading, subtitle);
-      body.append(readout);
+      lead.append(readout);
       if (complete.length === days.length) {
         const total = complete.reduce((sum, entry) => addReportedQuantities(sum, entry.value), '0');
         reading.textContent = `${format(total)} ${unit}`;
@@ -946,6 +953,7 @@ function dailyChart(signal, filters) {
           event.preventDefault();
           if (!controls[next]) return;
           controls[next].focus({ preventScroll: true });
+          controls[next].scrollIntoView({ block: 'nearest', inline: 'nearest' });
           if (controls[next].getAttribute('aria-pressed') !== 'true') selectDay(next);
         });
         const fill = node('span');
@@ -958,11 +966,12 @@ function dailyChart(signal, filters) {
         bar.append(column);
         bars.append(bar);
       }
-      if (complete.length) body.append(bars);
-      if (complete.length !== days.length) body.append(node('span', 'Missing or overlapping readings. Incomplete days have no total.'));
+      chart.hidden = complete.length === 0;
+      plot.replaceChildren(bars);
+      if (complete.length !== days.length) lead.append(node('span', 'Missing or overlapping readings. Incomplete days have no total.'));
       else if (filters && days.length > 1) {
         const high = complete.find(entry => Number(entry.value) === peak);
-        body.append(node('span', `Highest: ${format(peak)} ${unit} on ${calendarDate(high.day)}`));
+        lead.append(node('span', `Highest: ${format(peak)} ${unit} on ${calendarDate(high.day)}`));
       }
     }
     draw(meters[0]);
